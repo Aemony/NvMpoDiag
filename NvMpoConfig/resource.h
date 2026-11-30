@@ -17,3 +17,7 @@
 #define IDC_STATUS        1042
 #define IDC_APPLY         1050
 #define IDC_RESET         1051
+
+#define IDC_PRESET_SPLIT  1060
+#define IDC_PRESET_SHARE  1061
+#define IDC_PRESET_FULL   1062

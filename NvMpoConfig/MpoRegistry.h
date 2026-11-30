@@ -91,6 +91,33 @@ namespace mpo
     return st;
   }
 
+  // The values from before the first change since Windows started are kept in a volatile key,
+  //   which Windows discards on restart. That tells whether the driver, which only reads the
+  //   values when it loads, is running with what is stored now.
+  inline LSTATUS KeepBaseline (HKEY hRoot, const std::wstring& path, const Values& values)
+  {
+    HKEY    hKey = nullptr;
+    DWORD   disp = 0;
+    LSTATUS st   = RegCreateKeyExW (hRoot, path.c_str (), 0, nullptr, REG_OPTION_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY,
+                                    nullptr, &hKey, &disp);
+    if (st != ERROR_SUCCESS) return st;
+
+    if (disp == REG_CREATED_NEW_KEY) st = Write (hKey, values);
+    RegCloseKey (hKey);
+    return st;
+  }
+
+  inline bool IsRestartPending (HKEY hRoot, const std::wstring& path, const Values& current)
+  {
+    HKEY   hKey = nullptr;
+    Values baseline;
+    if (RegOpenKeyExW (hRoot, path.c_str (), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) return false;
+
+    const bool ok = (Read (hKey, baseline) == ERROR_SUCCESS);
+    RegCloseKey (hKey);
+    return ok && baseline != current;
+  }
+
   // What the driver makes of a combination of values
   inline std::wstring Describe (const Values& v)
   {

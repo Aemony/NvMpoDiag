@@ -17,6 +17,7 @@
 #pragma comment (lib, "user32.lib")
 
 constexpr uint32_t kMaxPlanesListed = 8;
+constexpr wchar_t  kTitle []        = L"NVIDIA MPO Configuration";
 
 struct Gpu { std::wstring name, keyPath; };
 
@@ -70,6 +71,13 @@ static const Gpu* SelectedGpu (HWND hDlg)
 {
   const int i = ComboBox_GetCurSel (GetDlgItem (hDlg, IDC_GPU));
   return (i >= 0 && static_cast <size_t> (i) < g_gpus.size ()) ? &g_gpus [i] : nullptr;
+}
+
+// Volatile key with the values that Windows started with
+static std::wstring BaselinePath (const Gpu& gpu)
+{
+  const size_t slash = gpu.keyPath.rfind (L'\\');
+  return L"SOFTWARE\\NvMpoConfig\\SinceBoot\\" + gpu.keyPath.substr (slash + 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -136,6 +144,8 @@ static void Refresh (HWND hDlg)
   EnableWindow (GetDlgItem (hDlg, IDC_BIT2), bit2);
   EnableWindow (GetDlgItem (hDlg, IDC_BIT3), bit3);
 
+  for (int id : { IDC_PRESET_SPLIT, IDC_PRESET_SHARE, IDC_PRESET_FULL }) EnableWindow (GetDlgItem (hDlg, id), g_usable);
+
   EnableWindow (GetDlgItem (hDlg, IDC_APPLY), g_usable && changed);
   EnableWindow (GetDlgItem (hDlg, IDC_RESET), g_usable && g_saved != mpo::Values { });
 
@@ -189,7 +199,12 @@ static void LoadSelected (HWND hDlg)
       RegCloseKey (hKey);
     }
     g_usable = (st == ERROR_SUCCESS);
-    SetDlgItemTextW (hDlg, IDC_STATUS, g_usable ? L"" : (L"Could not read the values: " + ErrorText (st)).c_str ());
+    if (! g_usable)
+      SetDlgItemTextW (hDlg, IDC_STATUS, (L"Could not read the values: " + ErrorText (st)).c_str ());
+    else if (mpo::IsRestartPending (HKEY_LOCAL_MACHINE, BaselinePath (*gpu), g_saved))
+      SetDlgItemTextW (hDlg, IDC_STATUS, L"Restart pending: these values apply once Windows has been restarted.");
+    else
+      SetDlgItemTextW (hDlg, IDC_STATUS, L"");
   }
   else SetDlgItemTextW (hDlg, IDC_STATUS, L"No NVIDIA graphics card was found.");
 
@@ -203,18 +218,44 @@ static void Save (HWND hDlg, const mpo::Values& values)
 
   HKEY    hKey = nullptr;
   LSTATUS st   = RegOpenKeyExW (HKEY_LOCAL_MACHINE, gpu->keyPath.c_str (), 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &hKey);
-  if (st == ERROR_SUCCESS) {
+  if (st == ERROR_SUCCESS)
+  {
+    // Not being able to keep the old values only costs the restart hint
+    mpo::Values before;
+    if (mpo::Read (hKey, before) == ERROR_SUCCESS)
+      mpo::KeepBaseline (HKEY_LOCAL_MACHINE, BaselinePath (*gpu), before);
+
     st = mpo::Write (hKey, values);
     RegCloseKey (hKey);
   }
 
   if (st != ERROR_SUCCESS) {
-    MessageBoxW (hDlg, (L"The values could not be saved.\n\n" + ErrorText (st)).c_str (), L"NVIDIA MPO Configuration", MB_ICONERROR);
+    MessageBoxW (hDlg, (L"The values could not be saved.\n\n" + ErrorText (st)).c_str (), kTitle, MB_ICONERROR);
     return;
   }
 
   LoadSelected (hDlg);
-  if (g_usable) SetDlgItemTextW (hDlg, IDC_STATUS, L"Saved. Restart Windows for the change to take effect.");
+}
+
+// Fills in the controls, nothing is saved until Apply
+static void Preset (HWND hDlg, uint32_t mode, uint32_t bits)
+{
+  for (uint32_t i = 0; i < ARRAYSIZE (kModeIds); i++)
+    CheckDlgButton (hDlg, kModeIds [i], mode == i ? BST_CHECKED : BST_UNCHECKED);
+
+  if (mode == mpo::Control_Custom)
+    for (uint32_t i = 0; i < ARRAYSIZE (kBitIds); i++)
+      CheckDlgButton (hDlg, kBitIds [i], (bits & (1u << i)) ? BST_CHECKED : BST_UNCHECKED);
+
+  Refresh (hDlg);
+}
+
+static void RemoveAll (HWND hDlg)
+{
+  if (MessageBoxW (hDlg, L"This removes MpoControl, MpoUserControl and MaxExposedPlanesPerSource, and returns to the driver's defaults "
+                         L"once Windows has been restarted.\n\nRemove all values?", kTitle,
+                         MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES)
+    Save (hDlg, mpo::Values { });
 }
 
 // ---------------------------------------------------------------------------
@@ -255,8 +296,18 @@ static INT_PTR CALLBACK DlgProc (HWND hDlg, UINT msg, WPARAM wParam, LPARAM)
           return TRUE;
 
         case IDC_APPLY: Save (hDlg, FromControls (hDlg)); return TRUE;
-        case IDC_RESET: Save (hDlg, mpo::Values { });     return TRUE;
+        case IDC_RESET: RemoveAll (hDlg);                 return TRUE;
         case IDCANCEL:  EndDialog (hDlg, 0);              return TRUE;
+
+        case IDC_PRESET_SPLIT:
+          Preset (hDlg, mpo::Control_FixedSplit, 0);
+          return TRUE;
+        case IDC_PRESET_SHARE:
+          Preset (hDlg, mpo::Control_Custom, mpo::Bit_Enable | mpo::Bit_Share);
+          return TRUE;
+        case IDC_PRESET_FULL:
+          Preset (hDlg, mpo::Control_Custom, mpo::Bit_Enable | mpo::Bit_Share | mpo::Bit_Reclaim);
+          return TRUE;
       }
       break;
   }
