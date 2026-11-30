@@ -1,13 +1,13 @@
 // NvMpoDiag - Queries NVIDIA's display driver for why MPO is refused on a display.
 //
 // Uses an undocumented driver-private escape (0x06000013) that was reverse engineered
-//   from nvlddmkm.sys 621.35. Everything here may change in any other driver version.
+//   from nvlddmkm.sys 621.35. Other drivers are only contacted if their file shows that they
+//   have the same command, and their answers are checked against what Windows reports.
 //
 // The kernel requires the calling process to be an elevated administrator.
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
+#include "DriverFile.h"
+
 #include <conio.h>
 #include <cstdint>
 #include <cstdio>
@@ -55,7 +55,7 @@ constexpr uint32_t NV_ESC_TAG_ANY     = 0x4E562A2A; // NV**
 constexpr uint32_t NV_ESC_MPO_DIAG    = 0x06000013;
 constexpr uint32_t NV_MPO_DIAG_SIZE   = 0xAAAF;     // Kernel requires this exact size
 constexpr uint32_t NV_MPO_DIAG_VER    = 5;          // Kernel requires this exact version
-constexpr uint32_t NV_ANALYZED_DRIVER = 62135;
+constexpr uint32_t NV_VERIFIED_DRIVER = 62135;
 
 #pragma pack(push, 1)
 struct NV_MPO_DIAG_REQUEST {
@@ -83,7 +83,7 @@ static const Reason kReasons [] = {
   { 0x008, "Driver-internal request (code 0x03)" },
   { 0x020, "Two special display lists are both in use, purpose unknown (code 0x04)" },
   { 0x040, "Output mode check: color format, bit depth or timing (code 0x10)" },
-  { 0x080, "Display is driven as a group of outputs/heads (code 0x11, seen with an LG TV in 165 Hz mode)" },
+  { 0x080, "The GPU drives the display as a group of outputs (code 0x11)" },
   { 0x100, "Unidentified (code 0x12)" },
   { 0x200, "Desktop or output color depth above the allowed limit (code 0x13)" },
   { 0x400, "Hardware-specific restriction (code 0x14)" },
@@ -111,7 +111,7 @@ static const char* StatusText (int32_t s)
 }
 
 // ---------------------------------------------------------------------------
-// NVAPI (only used to resolve the display id and driver version)
+// NVAPI (only used to resolve the driver version)
 // ---------------------------------------------------------------------------
 typedef void* (__cdecl *NvQueryInterface_pfn)(uint32_t);
 static NvQueryInterface_pfn g_NvQuery = nullptr;
@@ -136,12 +136,6 @@ static uint32_t NvDriverVersion (void)
   uint32_t ver = 0;
   char     branch [64] = { };
   return (pGet && pGet (&ver, branch) == 0) ? ver : 0;
-}
-
-static bool NvDisplayId (const char* name, uint32_t& id)
-{
-  auto pGet = NvFn <int (__cdecl *)(const char*, uint32_t*)> (0xAE457190);
-  return pGet && pGet (name, &id) == 0;
 }
 
 struct TargetInfo { uint32_t id = 0; std::wstring name; };
@@ -227,31 +221,29 @@ template <typename T> static T At (const std::vector <uint8_t>& b, size_t off)
   return v;
 }
 
-static void PrintReport (const std::vector <uint8_t>& b)
+struct Plane
 {
-  const uint32_t planes  = At <uint32_t> (b, 0x44);
-  const uint32_t reasons = At <uint32_t> (b, 0x4E);
+  uint32_t slot;
+  int32_t  v [13]; // Id, then three rectangles as left/top/right/bottom: source, destination and presumably clip
+  bool     empty;  // Part of the flip, but with nothing to show
+};
 
-  printf ("  Source                     : %u\n", At <uint32_t> (b, 0x3C));
-  printf ("  Hardware planes (uncapped) : %u\n", At <uint32_t> (b, 0x40));
-  printf ("  Planes on this display     : %u\n", planes);
-  printf ("  Refusal bits               : 0x%08X\n", reasons);
-
-  for (const auto& r : kReasons)
-    if (reasons & r.bit) printf ("    - %s\n", r.text);
-
-  if (reasons == 0)
-  {
-    if (planes > 1) printf ("    (none)\n");
-    else            printf ("    (none reported although MPO is off; the driver does not export codes 0x05 to\n"
-                            "     0x0F, 0x16 (reference color mode) or 0x17 (blanking, or another gate))\n");
-  }
-
-  // Per-plane data of the last flip, rectangles are left/top/right/bottom.
-  //   A plane can be part of the flip yet have nothing to show (empty rectangles).
-  struct Plane { uint32_t slot; int32_t v [13]; bool empty; };
+struct Report
+{
+  uint32_t            source, hwPlanes, planes, reasons, flipPlanes, outputs;
   std::vector <Plane> flip;
-  uint32_t            nVisible = 0;
+  uint32_t            visible = 0; // Planes of the last flip that have content
+};
+
+static Report Parse (const std::vector <uint8_t>& b)
+{
+  Report r     = { };
+  r.source     = At <uint32_t> (b, 0x3C);
+  r.hwPlanes   = At <uint32_t> (b, 0x40);
+  r.planes     = At <uint32_t> (b, 0x44);
+  r.reasons    = At <uint32_t> (b, 0x4E);
+  r.outputs    = At <uint32_t> (b, 0x616);
+  r.flipPlanes = At <uint32_t> (b, 0xA74B);
 
   for (uint32_t i = 0; i < 16; i++)
   {
@@ -266,30 +258,144 @@ static void PrintReport (const std::vector <uint8_t>& b)
       if (k > 0 && p.v [k] != 0) p.empty = false;
     }
     if (! known) continue;
-    flip.push_back (p);
-    if (! p.empty) nVisible++;
+    r.flip.push_back (p);
+    if (! p.empty) r.visible++;
+  }
+  return r;
+}
+
+// What Windows knows about the display that was asked about
+struct Expected { uint32_t source, target; };
+
+// Returns why an answer cannot be trusted, or null if nothing looks wrong
+static const char* Distrust (const std::vector <uint8_t>& b, const Report& r, const Expected* win)
+{
+  constexpr uint32_t kKnownReasons = 0xFEF;
+
+  if (At <uint32_t> (b, 0x00) != NV_ESC_MAGIC    || At <uint32_t> (b, 0x10) != NV_ESC_MPO_DIAG ||
+      At <uint32_t> (b, 0x30) != NV_MPO_DIAG_VER || At <uint32_t> (b, 0x34) != 1)  return "the header was changed";
+
+  const uint32_t target = At <uint32_t> (b, 0x38);
+
+  if (win && target   != win->target)               return "it is for another display";
+  if (win && r.source != win->source)               return "its source is not the one that Windows uses";
+  if (r.source     >= 16)                           return "its source is out of range";
+  if (r.hwPlanes   ==  0 || r.hwPlanes > 32)        return "its hardware plane count is out of range";
+  if (r.planes     ==  0 || r.planes > r.hwPlanes)  return "its plane count is out of range";
+  if (r.flipPlanes >  16)                           return "its flip is out of range";
+  if (r.reasons & ~kKnownReasons)                   return "it has unknown refusal bits";
+  if (r.outputs    ==  0 || r.outputs > 64)         return "its output count is out of range";
+
+  bool found = false;
+  for (uint32_t i = 0; i < r.outputs; i++)
+    found |= (At <uint32_t> (b, 0x61A + i * 0x284ull + 0x258) == target);
+  if (! found)                                      return "none of its outputs is the display";
+
+  for (const auto& p : r.flip)
+  {
+    if (p.v [0] < 0 || p.v [0] > 15)                return "a plane id is out of range";
+
+    for (int k = 1; k < 13; k += 4)
+    {
+      const int32_t *q = &p.v [k];
+      for (int i = 0; i < 4; i++)
+        if (q [i] < -65536 || q [i] > 65536)        return "a plane rectangle is out of range";
+      if (q [2] < q [0] || q [3] < q [1])           return "a plane rectangle is inverted";
+    }
+  }
+  return nullptr;
+}
+
+static void PrintSummary (const Report& r)
+{
+  if (r.planes > 1)
+  {
+    printf ("  MPO is available: %u planes offered (the GPU has %u), %u in use\n", r.planes, r.hwPlanes, r.visible);
+
+    for (const auto& p : r.flip)
+    {
+      if (p.empty) continue;
+      printf ("    Plane %u: %d x %d", p.slot, p.v [3] - p.v [1], p.v [4] - p.v [2]);
+      printf (" shown at (%d, %d) as %d x %d\n", p.v [5], p.v [6], p.v [7] - p.v [5], p.v [8] - p.v [6]);
+    }
+    return;
   }
 
-  printf ("  Planes in the last flip    : %u, %u with content\n", At <uint32_t> (b, 0xA74B), nVisible);
+  if (r.outputs > 1)
+    printf ("  MPO is unavailable: the GPU uses %u outputs for this one display\n"
+            "    A lower refresh rate, or turning off the display's overclock mode, may help.\n", r.outputs);
+  else if (r.reasons != 0)
+    printf ("  MPO is unavailable:\n");
+  else
+    printf ("  MPO is unavailable, and the driver did not give a reason\n"
+            "    Another display may have claimed all planes, MPO may be disabled, or the reason is\n"
+            "    one that the driver does not export.\n");
 
-  for (const auto& p : flip)
+  for (const auto& reason : kReasons)
+    if (r.reasons & reason.bit) printf ("    - %s\n", reason.text);
+
+  if (r.planes == 0) printf ("    No planes were reported, the answer may have been misread.\n");
+}
+
+static void PrintDetails (const Report& r, const std::vector <uint8_t>& b)
+{
+  printf ("  Source                     : %u\n", r.source);
+  printf ("  Hardware planes (uncapped) : %u\n", r.hwPlanes);
+  printf ("  Planes on this display     : %u\n", r.planes);
+  printf ("  Refusal bits               : 0x%08X\n", r.reasons);
+  printf ("  Planes in the last flip    : %u, %u with content\n", r.flipPlanes, r.visible);
+
+  for (const auto& p : r.flip)
   {
     if (p.empty) printf ("    Plane %-2u id %d, empty\n", p.slot, p.v [0]);
     else         printf ("    Plane %-2u id %d, rects (%d,%d,%d,%d) (%d,%d,%d,%d) (%d,%d,%d,%d)\n", p.slot, p.v [0],
                          p.v [1], p.v [2], p.v [3], p.v [4], p.v [5], p.v [6], p.v [7], p.v [8], p.v [9], p.v [10], p.v [11], p.v [12]);
   }
-  const uint32_t nOut = At <uint32_t> (b, 0x616);
-  for (uint32_t i = 0; i < nOut && i < 64; i++)
+
+  for (uint32_t i = 0; i < r.outputs && i < 64; i++)
   {
     const size_t o = 0x61A + i * 0x284ull;
     // The format code disagrees with NVAPI on some displays, so it is left undecoded
     printf ("  Output %-2u                  : id 0x%08X, raw format code %u, driver pipes %u\n", i,
             At <uint32_t> (b, o + 0x258), At <uint32_t> (b, o + 0x250), At <uint32_t> (b, o + 0x0D));
   }
-  if (nOut > 1) printf ("    The driver is using %u outputs for this one display\n", nOut);
 
   // Unidentified fields, printed so that runs can be compared
   printf ("  Raw 48/4C/4D               : %u / %u / %u\n", At <uint32_t> (b, 0x48), b [0x4C], b [0x4D]);
+}
+
+static bool PrintReport (const std::vector <uint8_t>& b, const Expected* win, bool verbose)
+{
+  const Report r = Parse (b);
+
+  if (const char* why = Distrust (b, r, win)) {
+    printf ("  The answer was not recognized: %s.\n", why);
+    return false;
+  }
+  PrintSummary (r);
+  if (verbose) PrintDetails (r, b);
+  return true;
+}
+
+// Prints an answer saved by --dump
+static int PrintFile (const wchar_t* path, bool verbose)
+{
+  std::vector <uint8_t> buf (NV_MPO_DIAG_SIZE + 1, 0);
+
+  FILE* f = nullptr;
+  if (_wfopen_s (&f, path, L"rb") != 0 || ! f) { printf ("Could not open %ls\n", path); return 1; }
+  const size_t cb = fread (buf.data (), 1, buf.size (), f);
+  fclose (f);
+
+  // The driver rewrites the size in the header, so it is not a part of the check
+  if (cb != NV_MPO_DIAG_SIZE || At <uint32_t> (buf, 0x00) != NV_ESC_MAGIC || At <int32_t> (buf, 0x2C) != 1)
+  {
+    printf ("%ls is not a saved answer.\n", path);
+    return 1;
+  }
+
+  printf ("%ls\n", path);
+  return PrintReport (buf, nullptr, verbose) ? 0 : 1;
 }
 
 // Keeps the window open if this process is the only one using the console, i.e. when
@@ -308,18 +414,20 @@ struct PauseOnExit
 
 static int Run (int argc, wchar_t** argv)
 {
-  bool force = false, dry = false;
-  const wchar_t* dump = nullptr;
+  bool dry = false, verbose = false;
+  const wchar_t *dump = nullptr, *load = nullptr;
 
   for (int i = 1; i < argc; i++)
   {
-    if      (! wcscmp (argv [i], L"--force"))      force = true;
-    else if (! wcscmp (argv [i], L"--dry-run"))    dry   = true; // Resolve everything, send nothing
+    if      (! wcscmp (argv [i], L"--verbose"))    verbose = true;
+    else if (! wcscmp (argv [i], L"--dry-run"))    dry     = true; // Resolve everything, send nothing
     else if (! wcscmp (argv [i], L"--dump") && i + 1 < argc) dump = argv [++i];
+    else if (! wcscmp (argv [i], L"--load") && i + 1 < argc) load = argv [++i];
     else {
       printf ("Usage: NvMpoDiag [options]\n\n"
-              "  --dump <prefix>  Save the raw answers as <prefix>_<monitor>.bin\n"
-              "  --force          Run on a driver version that has not been analyzed\n"
+              "  --verbose        Also print the individual fields\n"
+              "  --dump <prefix>  Save the raw answers as <prefix>_<monitor>_<display>.bin\n"
+              "  --load <file>    Print an answer saved by --dump, without contacting the driver\n"
               "  --dry-run        Resolve the displays but send nothing to the driver\n");
       return 2;
     }
@@ -327,16 +435,24 @@ static int Run (int argc, wchar_t** argv)
 
   setvbuf (stdout, nullptr, _IONBF, 0);
 
+  if (load) return PrintFile (load, verbose);
+
   if (! NvInit ()) { printf ("NVAPI is unavailable.\n"); return 1; }
 
   const uint32_t ver      = NvDriverVersion ();
   const bool     elevated = IsElevated ();
-  printf ("NVIDIA driver %u.%02u, process is %selevated\n", ver / 100, ver % 100, elevated ? "" : "not ");
+  printf ("NVIDIA driver %u.%02u\n", ver / 100, ver % 100);
 
-  if (ver != NV_ANALYZED_DRIVER && ! force) {
-    printf ("Only analyzed on %u.%02u. Use --force to try anyway.\n", NV_ANALYZED_DRIVER / 100, NV_ANALYZED_DRIVER % 100);
+  // Nothing is sent to a driver whose file does not show that it has the command
+  std::string why;
+  if (! driver::Check ({ NV_ESC_MPO_DIAG, NV_MPO_DIAG_SIZE, NV_MPO_DIAG_VER }, why)) {
+    printf ("This driver is not supported: %s.\n", why.c_str ());
     return 1;
   }
+
+  if (ver == NV_VERIFIED_DRIVER) printf ("This driver is verified.\n");
+  else printf ("This driver is compatible, but not verified (only %u.%02u is). The results may be wrong.\n",
+               NV_VERIFIED_DRIVER / 100, NV_VERIFIED_DRIVER % 100);
 
   if (! dry && ! elevated) {
     printf ("The driver only answers elevated processes. Run as administrator.\n");
@@ -357,8 +473,7 @@ static int Run (int argc, wchar_t** argv)
   for (const auto& disp : NvidiaDisplays ())
   {
     any = true;
-    char nameA [64] = { };
-    WideCharToMultiByte (CP_ACP, 0, disp.gdi.c_str (), -1, nameA, sizeof (nameA) - 1, nullptr, nullptr);
+
     TargetInfo target;
     const bool haveTarget = GetTarget (disp.gdi, target);
 
@@ -366,31 +481,20 @@ static int Run (int argc, wchar_t** argv)
     mode.dmSize = sizeof (mode);
     EnumDisplaySettingsW (disp.gdi.c_str (), ENUM_CURRENT_SETTINGS, &mode);
 
-    printf ("\n%ls (%ls, %s)\n", target.name.empty () ? L"Unnamed display" : target.name.c_str (), disp.monitor.c_str (), nameA);
-    printf ("  Mode (Windows)             : %lu x %lu @ %lu Hz\n", mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency);
+    printf ("\n%ls (%ls, %ls), %lu x %lu @ %lu Hz\n", target.name.empty () ? L"Unnamed display" : target.name.c_str (),
+            disp.monitor.c_str (), disp.gdi.c_str (), mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency);
 
-    // The driver keys this on the VidPn target id (confirmed), the NVAPI id is a fallback.
-    //   Ids it does not recognize are rejected before anything else happens.
-    uint32_t   nvid     = 0;
-    const bool haveNvId = NvDisplayId (nameA, nvid);
+    if (! haveTarget) { printf ("  Windows did not report a target id.\n"); failures++; continue; }
 
-    struct Candidate { const char* name; uint32_t id; };
-    std::vector <Candidate> candidates;
-    if (haveTarget)        candidates.push_back ({ "VidPn target id",  target.id });
-    if (haveNvId && nvid)  candidates.push_back ({ "NVAPI display id", nvid   });
     KMT_OPENADAPTERFROMGDIDISPLAYNAME open = { };
     wcsncpy_s (open.DeviceName, disp.gdi.c_str (), _TRUNCATE);
     LONG st = pOpen (&open);
     if (st != 0) { printf ("  Opening the adapter failed: 0x%08lX\n", st); failures++; continue; }
 
-    printf ("  VidPn source %u, target 0x%08X, NVAPI display id 0x%08X\n", open.VidPnSourceId, target.id, nvid);
+    if (verbose || dry) printf ("  VidPn source %u, target 0x%08X\n", open.VidPnSourceId, target.id);
 
-    bool answered = dry;
-
-    for (const auto& cand : candidates)
+    if (! dry)
     {
-      if (answered) break;
-
       std::vector <uint8_t> buf (NV_MPO_DIAG_SIZE, 0);
 
       NV_MPO_DIAG_REQUEST req = { };
@@ -401,7 +505,7 @@ static int Run (int argc, wchar_t** argv)
       req.command     = NV_ESC_MPO_DIAG;
       req.diagVersion = NV_MPO_DIAG_VER;
       req.idType      = 1;
-      req.displayId   = cand.id;
+      req.displayId   = target.id;
       memcpy (buf.data (), &req, sizeof (req));
 
       KMT_ESCAPE esc = { };
@@ -413,32 +517,36 @@ static int Run (int argc, wchar_t** argv)
       st = pEsc (&esc);
 
       const int32_t status = At <int32_t> (buf, 0x2C);
-      printf ("  %s: NTSTATUS 0x%08lX, driver status %d (%s)\n", cand.name, st, status, StatusText (status));
+      const bool    ok     = (st == 0 && status == 1);
 
-      if (st != 0 || status != 1) continue;
+      if (verbose || ! ok) printf ("  NTSTATUS 0x%08lX, driver status %d (%s)\n", st, status, StatusText (status));
 
-      answered = true;
-      PrintReport (buf);
-      if (dump)
+      if (ok)
       {
-        const std::wstring path = std::wstring (dump) + L"_" + disp.monitor + L".bin";
-        FILE* f = nullptr;
-        if (_wfopen_s (&f, path.c_str (), L"wb") == 0 && f) {
-          fwrite (buf.data (), 1, buf.size (), f);
-          fclose (f);
-          printf ("  Saved %ls\n", path.c_str ());
-        }
-        else printf ("  Could not write %ls, does the folder exist?\n", path.c_str ());
-      }
-    }
+        const Expected win = { open.VidPnSourceId, target.id };
+        if (! PrintReport (buf, &win, verbose)) failures++;
 
-    if (! answered)
-    {
-      // Windows does not copy the buffer back when the call fails, so the driver's own
-      //   status is lost and every rejection looks the same.
-      failures++;
-      printf ("  The driver rejected the request. The cause is %s.\n", elevated ?
-              "an unrecognized display id, or a packet/version mismatch" : "most likely that this process is not elevated");
+        if (dump)
+        {
+          // The display name keeps identical monitors apart
+          const size_t       slash = disp.gdi.rfind (L'\\');
+          const std::wstring path  = std::wstring (dump) + L"_" + disp.monitor + L"_" + disp.gdi.substr (slash + 1) + L".bin";
+          FILE*              f     = nullptr;
+          if (_wfopen_s (&f, path.c_str (), L"wb") == 0 && f) {
+            fwrite (buf.data (), 1, buf.size (), f);
+            fclose (f);
+            printf ("  Saved %ls\n", path.c_str ());
+          }
+          else printf ("  Could not write %ls, does the folder exist?\n", path.c_str ());
+        }
+      }
+      else
+      {
+        // Windows does not copy the buffer back when the call fails, so the driver's own
+        //   status is lost and every rejection looks the same.
+        failures++;
+        printf ("  The driver rejected the request. Its packet format may differ in this version.\n");
+      }
     }
 
     KMT_CLOSEADAPTER close = { open.hAdapter };

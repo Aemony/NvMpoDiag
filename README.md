@@ -10,7 +10,7 @@ administrator rights.
 
 ## NvMpoConfig
 
-Pick a graphics card and a mode, then Apply and **restart Windows**. Remove all values returns
+Pick a graphics card and a preset or mode, then Apply and **restart Windows**. Remove all values returns
 to the driver's defaults. The values are stored in the graphics card's driver key below
 `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`.
 
@@ -35,8 +35,9 @@ Run `NvMpoDiag.exe`. The driver only answers elevated processes. It prints for e
 
 | Option | Effect |
 |---|---|
-| `--dump <prefix>` | Save the raw answers as `<prefix>_<monitor>.bin` |
-| `--force` | Run on a driver version that has not been analyzed |
+| `--verbose` | Also print the individual fields |
+| `--dump <prefix>` | Save the raw answers as `<prefix>_<monitor>_<display>.bin` |
+| `--load <file>` | Print an answer saved by `--dump`, without contacting the driver |
 | `--dry-run` | Resolve the displays but send nothing to the driver |
 
 ### How it works
@@ -46,9 +47,10 @@ display's VidPn target id. The format comes from static analysis of `nvlddmkm.sy
 
 ### Limitations
 
-- **Driver versions:** only 621.35 has been analyzed, so other versions are refused without
-  `--force`. A different packet size or version is rejected by the driver, but a same-size
-  packet whose meaning changed would go unnoticed.
+- **Driver versions:** only 621.35 has been verified. Before anything is sent, the running
+  driver's file is checked for a command with the same number, packet size, type, access
+  requirement and diagnostics version, and other drivers are refused. Answers are then checked
+  against what Windows reports. A layout change that passes all of that would go unnoticed.
 - **Reasons:** only code `0x11` has been confirmed on real hardware. The other descriptions
   are interpretations of driver code, and some reasons are never exported.
 - **Risk:** it is an undocumented kernel interface. Use it at your own risk.
