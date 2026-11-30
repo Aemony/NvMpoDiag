@@ -1,0 +1,54 @@
+# NvMpoDiag
+
+Two small tools for Multi-Plane Overlays (MPO) on NVIDIA graphics cards. Both ask for
+administrator rights.
+
+- **NvMpoDiag** shows why the display driver does or does not offer MPO on each display.
+- **NvMpoConfig** changes the registry values that control MPO in the driver.
+
+`build.bat`, or `NvMpoDiag.sln`, builds both into `bin\`. It needs Visual Studio with the C++ tools.
+
+## NvMpoConfig
+
+Pick a graphics card and a mode, then Apply and **restart Windows**. Remove all values returns
+to the driver's defaults. The values are stored in the graphics card's driver key below
+`HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`.
+
+| Value | Meaning |
+|---|---|
+| `MpoControl` | 0 driver default, 1 off, 2 several displays with a fixed split, 3 use `MpoUserControl` |
+| `MpoUserControl` | Bit 0 enable, bit 1 fixed split, bit 2 dynamic sharing, bit 3 reclaim idle planes early |
+| `MaxExposedPlanesPerSource` | Replaces the limit of 3 planes per display with several displays |
+
+These are undocumented. A driver reinstall may remove them, and unsupported combinations may
+cause flicker or black screens. If the screen stays black, start Windows in Safe Mode and
+remove the values there.
+
+## NvMpoDiag
+
+Run `NvMpoDiag.exe`. The driver only answers elevated processes. It prints for each display:
+
+- the number of planes offered, and the GPU's hardware total
+- why MPO is refused, where the driver exports a reason
+- how many outputs (display heads) the driver uses for the display
+- the planes used in the last flip, with their rectangles
+
+| Option | Effect |
+|---|---|
+| `--dump <prefix>` | Save the raw answers as `<prefix>_<monitor>.bin` |
+| `--force` | Run on a driver version that has not been analyzed |
+| `--dry-run` | Resolve the displays but send nothing to the driver |
+
+### How it works
+
+It sends an undocumented, driver-private `D3DKMTEscape`, command `0x06000013`, keyed on the
+display's VidPn target id. The format comes from static analysis of `nvlddmkm.sys` 621.35.
+
+### Limitations
+
+- **Driver versions:** only 621.35 has been analyzed, so other versions are refused without
+  `--force`. A different packet size or version is rejected by the driver, but a same-size
+  packet whose meaning changed would go unnoticed.
+- **Reasons:** only code `0x11` has been confirmed on real hardware. The other descriptions
+  are interpretations of driver code, and some reasons are never exported.
+- **Risk:** it is an undocumented kernel interface. Use it at your own risk.

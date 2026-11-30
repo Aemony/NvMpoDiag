@@ -1,0 +1,118 @@
+// Reading and writing of NVIDIA's MPO registry values.
+//
+// The values and their meanings come from static analysis of nvlddmkm.sys 621.35.
+
+#pragma once
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <cstdint>
+#include <optional>
+#include <string>
+
+namespace mpo
+{
+  constexpr wchar_t kControl     [] = L"MpoControl";
+  constexpr wchar_t kUserControl [] = L"MpoUserControl";
+  constexpr wchar_t kMaxPlanes   [] = L"MaxExposedPlanesPerSource";
+
+  enum Control : uint32_t
+  {
+    Control_Default    = 0,
+    Control_Off        = 1,
+    Control_FixedSplit = 2,
+    Control_Custom     = 3, // Uses MpoUserControl
+  };
+
+  enum UserBits : uint32_t
+  {
+    Bit_Enable  = 0x1,
+    Bit_Split   = 0x2, // The driver ignores the two below when this is set
+    Bit_Share   = 0x4,
+    Bit_Reclaim = 0x8, // Only read when Bit_Share is
+    Bits_Known  = 0xF,
+  };
+
+  // An empty optional means that the value does not exist
+  struct Values
+  {
+    std::optional <uint32_t> control, userControl, maxPlanes;
+
+    bool operator== (const Values& o) const
+    { return control == o.control && userControl == o.userControl && maxPlanes == o.maxPlanes; }
+    bool operator!= (const Values& o) const { return ! (*this == o); }
+  };
+
+  inline LSTATUS ReadDword (HKEY hKey, const wchar_t* name, std::optional <uint32_t>& out)
+  {
+    DWORD data = 0, cb = sizeof (data);
+    const LSTATUS st = RegGetValueW (hKey, nullptr, name, RRF_RT_REG_DWORD, nullptr, &data, &cb);
+
+    out.reset ();
+    if (st == ERROR_SUCCESS) out = data;
+    return (st == ERROR_FILE_NOT_FOUND) ? ERROR_SUCCESS : st;
+  }
+
+  inline LSTATUS WriteDword (HKEY hKey, const wchar_t* name, const std::optional <uint32_t>& value)
+  {
+    if (value) {
+      const DWORD data = *value;
+      return RegSetValueExW (hKey, name, 0, REG_DWORD, reinterpret_cast <const BYTE*> (&data), sizeof (data));
+    }
+    const LSTATUS st = RegDeleteValueW (hKey, name);
+    return (st == ERROR_FILE_NOT_FOUND) ? ERROR_SUCCESS : st;
+  }
+
+  inline LSTATUS Read (HKEY hKey, Values& out)
+  {
+    LSTATUS                  st = ReadDword (hKey, kControl,     out.control);
+    if (st == ERROR_SUCCESS) st = ReadDword (hKey, kUserControl, out.userControl);
+    if (st == ERROR_SUCCESS) st = ReadDword (hKey, kMaxPlanes,   out.maxPlanes);
+    return st;
+  }
+
+  // Restores the previous values if any of the writes fails
+  inline LSTATUS Write (HKEY hKey, const Values& values)
+  {
+    Values  before;
+    LSTATUS st = Read (hKey, before);
+    if (st != ERROR_SUCCESS) return st;
+
+                             st = WriteDword (hKey, kUserControl, values.userControl);
+    if (st == ERROR_SUCCESS) st = WriteDword (hKey, kMaxPlanes,   values.maxPlanes);
+    if (st == ERROR_SUCCESS) st = WriteDword (hKey, kControl,     values.control);
+
+    if (st != ERROR_SUCCESS) {
+      WriteDword (hKey, kControl,     before.control);
+      WriteDword (hKey, kUserControl, before.userControl);
+      WriteDword (hKey, kMaxPlanes,   before.maxPlanes);
+    }
+    return st;
+  }
+
+  // What the driver makes of a combination of values
+  inline std::wstring Describe (const Values& v)
+  {
+    switch (v.control.value_or (Control_Default))
+    {
+      case Control_Default:    return L"Driver default. MPO is on. Only Blackwell (RTX 50) and newer offer it on several displays at once.";
+      case Control_Off:        return L"MPO is off in the driver.";
+      case Control_FixedSplit: return L"MPO is on for several displays. Each display gets its own planes.";
+      case Control_Custom:     break;
+      default:                 return L"Unknown MpoControl value.";
+    }
+
+    const uint32_t bits = v.userControl.value_or (0);
+
+    if (! (bits & Bit_Enable)) return (bits & Bits_Known) ? L"MPO is off. Without bit 0 the driver ignores the other bits." : L"MPO is off.";
+    if (bits & Bit_Split)      return (bits & (Bit_Share | Bit_Reclaim))
+                                    ? L"MPO is on for several displays with a fixed split. Bit 1 makes the driver ignore bits 2 and 3."
+                                    : L"MPO is on for several displays. Each display gets its own planes.";
+    if (bits & Bit_Share)      return (bits & Bit_Reclaim)
+                                    ? L"MPO is on for several displays. Displays can borrow planes from each other, and idle planes are reclaimed early."
+                                    : L"MPO is on for several displays. Displays can borrow planes from each other.";
+    return (bits & Bit_Reclaim) ? L"MPO is on for one display at a time. Bit 3 has no effect without bit 2."
+                                : L"MPO is on for one display at a time.";
+  }
+}

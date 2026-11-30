@@ -1,0 +1,271 @@
+// NvMpoConfig - Changes the registry values that control MPO in NVIDIA's display driver.
+
+#include "MpoRegistry.h"
+#include "resource.h"
+
+#include <initguid.h>
+#include <devguid.h>
+#include <setupapi.h>
+#include <commctrl.h>
+#include <windowsx.h>
+#include <cstdio>
+#include <vector>
+
+#pragma comment (lib, "advapi32.lib")
+#pragma comment (lib, "comctl32.lib")
+#pragma comment (lib, "setupapi.lib")
+#pragma comment (lib, "user32.lib")
+
+constexpr uint32_t kMaxPlanesListed = 8;
+
+struct Gpu { std::wstring name, keyPath; };
+
+static std::vector <Gpu> g_gpus;
+static mpo::Values       g_saved;         // What the registry holds for the selected GPU
+static bool              g_usable = false; // Whether g_saved could be read
+
+// ---------------------------------------------------------------------------
+// The driver key is resolved through the device, as its index can change when the
+//   driver is reinstalled and old indexes can be left behind.
+static std::vector <Gpu> FindGpus (void)
+{
+  std::vector <Gpu> out;
+
+  HDEVINFO hSet = SetupDiGetClassDevsW (&GUID_DEVCLASS_DISPLAY, nullptr, nullptr, DIGCF_PRESENT);
+  if (hSet == INVALID_HANDLE_VALUE) return out;
+
+  SP_DEVINFO_DATA dev = { };
+  dev.cbSize = sizeof (dev);
+
+  for (DWORD i = 0; SetupDiEnumDeviceInfo (hSet, i, &dev); i++)
+  {
+    wchar_t hwid [1024] = { }, desc [256] = { }, driver [256] = { };
+
+    auto Get = [&](DWORD prop, wchar_t* buf, size_t cch)
+    {
+      // Room for the double terminator of multi-string properties is left at the end
+      return SetupDiGetDeviceRegistryPropertyW (hSet, &dev, prop, nullptr, reinterpret_cast <BYTE*> (buf),
+                                                static_cast <DWORD> ((cch - 2) * sizeof (wchar_t)), nullptr) != FALSE;
+    };
+
+    if (! Get (SPDRP_HARDWAREID, hwid, ARRAYSIZE (hwid)) || ! wcsstr (hwid, L"VEN_10DE")) continue;
+    if (! Get (SPDRP_DRIVER,   driver, ARRAYSIZE (driver)))                                continue;
+    if (! Get (SPDRP_DEVICEDESC, desc, ARRAYSIZE (desc))) wcscpy_s (desc, L"NVIDIA GPU");
+
+    out.push_back ({ desc, std::wstring (L"SYSTEM\\CurrentControlSet\\Control\\Class\\") + driver });
+  }
+
+  SetupDiDestroyDeviceInfoList (hSet);
+  return out;
+}
+
+static std::wstring ErrorText (LSTATUS st)
+{
+  wchar_t buf [512] = { };
+  FormatMessageW (FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, st, 0, buf, ARRAYSIZE (buf), nullptr);
+  return buf;
+}
+
+static const Gpu* SelectedGpu (HWND hDlg)
+{
+  const int i = ComboBox_GetCurSel (GetDlgItem (hDlg, IDC_GPU));
+  return (i >= 0 && static_cast <size_t> (i) < g_gpus.size ()) ? &g_gpus [i] : nullptr;
+}
+
+// ---------------------------------------------------------------------------
+static const int kModeIds [] = { IDC_MODE_DEFAULT, IDC_MODE_OFF, IDC_MODE_SPLIT, IDC_MODE_CUSTOM };
+static const int kBitIds  [] = { IDC_BIT0, IDC_BIT1, IDC_BIT2, IDC_BIT3 };
+
+// The values that Apply would write
+static mpo::Values FromControls (HWND hDlg)
+{
+  mpo::Values v = g_saved;
+
+  for (uint32_t i = 0; i < ARRAYSIZE (kModeIds); i++)
+  {
+    if (IsDlgButtonChecked (hDlg, kModeIds [i]) != BST_CHECKED) continue;
+    if (i == g_saved.control.value_or (mpo::Control_Default)) v.control = g_saved.control; // Unchanged
+    else if (i == mpo::Control_Default) v.control.reset ();
+    else                                v.control = i;
+  }
+
+  // The bits only matter in custom mode and are otherwise left as they are
+  if (v.control == std::optional <uint32_t> (mpo::Control_Custom))
+  {
+    uint32_t bits = g_saved.userControl.value_or (0) & ~static_cast <uint32_t> (mpo::Bits_Known);
+    for (uint32_t i = 0; i < ARRAYSIZE (kBitIds); i++)
+      if (IsDlgButtonChecked (hDlg, kBitIds [i]) == BST_CHECKED) bits |= (1u << i);
+    v.userControl = bits;
+  }
+
+  HWND      hPlanes = GetDlgItem (hDlg, IDC_PLANES);
+  const int sel     = ComboBox_GetCurSel (hPlanes);
+  if (sel >= 0)
+  {
+    const uint32_t n = static_cast <uint32_t> (ComboBox_GetItemData (hPlanes, sel));
+    if (n == 0) v.maxPlanes.reset ();
+    else        v.maxPlanes = n;
+  }
+  return v;
+}
+
+static std::wstring Hex (const std::optional <uint32_t>& v)
+{
+  if (! v) return L"not set";
+  wchar_t buf [16];
+  swprintf_s (buf, L"0x%X", *v);
+  return buf;
+}
+
+static void Refresh (HWND hDlg)
+{
+  const mpo::Values v       = FromControls (hDlg);
+  const bool        custom  = (IsDlgButtonChecked (hDlg, IDC_MODE_CUSTOM) == BST_CHECKED);
+  const bool        changed = (v != g_saved);
+
+  // Bits that the driver would ignore are disabled, but keep their state
+  auto Checked = [&](int id) { return IsDlgButtonChecked (hDlg, id) == BST_CHECKED; };
+
+  const bool bit0 = g_usable && custom;
+  const bool bit1 = bit0 && Checked (IDC_BIT0);
+  const bool bit2 = bit1 && ! Checked (IDC_BIT1);
+  const bool bit3 = bit2 && Checked (IDC_BIT2);
+
+  EnableWindow (GetDlgItem (hDlg, IDC_BIT0), bit0);
+  EnableWindow (GetDlgItem (hDlg, IDC_BIT1), bit1);
+  EnableWindow (GetDlgItem (hDlg, IDC_BIT2), bit2);
+  EnableWindow (GetDlgItem (hDlg, IDC_BIT3), bit3);
+
+  EnableWindow (GetDlgItem (hDlg, IDC_APPLY), g_usable && changed);
+  EnableWindow (GetDlgItem (hDlg, IDC_RESET), g_usable && g_saved != mpo::Values { });
+
+  if (! g_usable) return;
+
+  SetDlgItemTextW (hDlg, IDC_EFFECT, (L"Result: " + mpo::Describe (v)).c_str ());
+  SetDlgItemTextW (hDlg, IDC_RAW,    (L"MpoControl " + Hex (v.control) + L",  MpoUserControl " + Hex (v.userControl) +
+                                      L",  MaxExposedPlanesPerSource " + Hex (v.maxPlanes)).c_str ());
+}
+
+static void ToControls (HWND hDlg)
+{
+  const uint32_t control = g_saved.control.value_or (mpo::Control_Default);
+  for (uint32_t i = 0; i < ARRAYSIZE (kModeIds); i++)
+    CheckDlgButton (hDlg, kModeIds [i], g_usable && control == i ? BST_CHECKED : BST_UNCHECKED);
+
+  // Dynamic sharing with early reclaim is suggested if the bits have never been set
+  const uint32_t bits = g_saved.userControl.value_or (mpo::Bit_Enable | mpo::Bit_Share | mpo::Bit_Reclaim);
+  for (uint32_t i = 0; i < ARRAYSIZE (kBitIds); i++)
+    CheckDlgButton (hDlg, kBitIds [i], (bits & (1u << i)) ? BST_CHECKED : BST_UNCHECKED);
+
+  HWND hPlanes = GetDlgItem (hDlg, IDC_PLANES);
+  ComboBox_ResetContent (hPlanes);
+
+  auto Add = [&](const std::wstring& text, uint32_t n)
+  {
+    const int i = ComboBox_AddString (hPlanes, text.c_str ());
+    ComboBox_SetItemData (hPlanes, i, n);
+    if (g_saved.maxPlanes.value_or (0) == n) ComboBox_SetCurSel (hPlanes, i);
+  };
+
+  Add (L"Driver default (3 with several displays)", 0);
+  for (uint32_t n = 1; n <= kMaxPlanesListed; n++) Add (std::to_wstring (n), n);
+  if (g_saved.maxPlanes.value_or (0) > kMaxPlanesListed)
+    Add (std::to_wstring (*g_saved.maxPlanes), *g_saved.maxPlanes);
+
+  Refresh (hDlg);
+}
+
+static void LoadSelected (HWND hDlg)
+{
+  g_saved  = { };
+  g_usable = false;
+
+  if (const Gpu* gpu = SelectedGpu (hDlg))
+  {
+    HKEY    hKey = nullptr;
+    LSTATUS st   = RegOpenKeyExW (HKEY_LOCAL_MACHINE, gpu->keyPath.c_str (), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey);
+    if (st == ERROR_SUCCESS) {
+      st = mpo::Read (hKey, g_saved);
+      RegCloseKey (hKey);
+    }
+    g_usable = (st == ERROR_SUCCESS);
+    SetDlgItemTextW (hDlg, IDC_STATUS, g_usable ? L"" : (L"Could not read the values: " + ErrorText (st)).c_str ());
+  }
+  else SetDlgItemTextW (hDlg, IDC_STATUS, L"No NVIDIA graphics card was found.");
+
+  ToControls (hDlg);
+}
+
+static void Save (HWND hDlg, const mpo::Values& values)
+{
+  const Gpu* gpu = SelectedGpu (hDlg);
+  if (! gpu || ! g_usable) return;
+
+  HKEY    hKey = nullptr;
+  LSTATUS st   = RegOpenKeyExW (HKEY_LOCAL_MACHINE, gpu->keyPath.c_str (), 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &hKey);
+  if (st == ERROR_SUCCESS) {
+    st = mpo::Write (hKey, values);
+    RegCloseKey (hKey);
+  }
+
+  if (st != ERROR_SUCCESS) {
+    MessageBoxW (hDlg, (L"The values could not be saved.\n\n" + ErrorText (st)).c_str (), L"NVIDIA MPO Configuration", MB_ICONERROR);
+    return;
+  }
+
+  LoadSelected (hDlg);
+  if (g_usable) SetDlgItemTextW (hDlg, IDC_STATUS, L"Saved. Restart Windows for the change to take effect.");
+}
+
+// ---------------------------------------------------------------------------
+static INT_PTR CALLBACK DlgProc (HWND hDlg, UINT msg, WPARAM wParam, LPARAM)
+{
+  switch (msg)
+  {
+    case WM_INITDIALOG:
+    {
+      g_gpus    = FindGpus ();
+      HWND hGpu = GetDlgItem (hDlg, IDC_GPU);
+
+      for (const auto& gpu : g_gpus)
+      {
+        const size_t slash = gpu.keyPath.rfind (L'\\');
+        ComboBox_AddString (hGpu, (gpu.name + L" (" + gpu.keyPath.substr (slash + 1) + L")").c_str ());
+      }
+      if (! g_gpus.empty ()) ComboBox_SetCurSel (hGpu, 0);
+
+      LoadSelected (hDlg);
+      return TRUE;
+    }
+
+    case WM_COMMAND:
+      switch (LOWORD (wParam))
+      {
+        case IDC_GPU:
+          if (HIWORD (wParam) == CBN_SELCHANGE) LoadSelected (hDlg);
+          return TRUE;
+
+        case IDC_PLANES:
+          if (HIWORD (wParam) == CBN_SELCHANGE) Refresh (hDlg);
+          return TRUE;
+
+        case IDC_MODE_DEFAULT: case IDC_MODE_OFF: case IDC_MODE_SPLIT: case IDC_MODE_CUSTOM:
+        case IDC_BIT0: case IDC_BIT1: case IDC_BIT2: case IDC_BIT3:
+          if (HIWORD (wParam) == BN_CLICKED) Refresh (hDlg);
+          return TRUE;
+
+        case IDC_APPLY: Save (hDlg, FromControls (hDlg)); return TRUE;
+        case IDC_RESET: Save (hDlg, mpo::Values { });     return TRUE;
+        case IDCANCEL:  EndDialog (hDlg, 0);              return TRUE;
+      }
+      break;
+  }
+  return FALSE;
+}
+
+int WINAPI wWinMain (_In_ HINSTANCE hInst, _In_opt_ HINSTANCE, _In_ PWSTR, _In_ int)
+{
+  INITCOMMONCONTROLSEX icc = { sizeof (icc), ICC_STANDARD_CLASSES };
+  InitCommonControlsEx (&icc);
+  return DialogBoxParamW (hInst, MAKEINTRESOURCEW (IDD_MAIN), nullptr, DlgProc, 0) == -1 ? 1 : 0;
+}
