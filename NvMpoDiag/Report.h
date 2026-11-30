@@ -120,7 +120,10 @@ struct Report
 {
   uint32_t            source = 0, hwPlanes = 0, planes = 0, reasons = 0, flipPlanes = 0, outputs = 0;
   std::vector <Plane> flip;
-  uint32_t            visible = 0; // Planes of the last flip that have content
+  uint32_t            visible = 0;        // Planes of the last flip that have content
+  bool                hasMpo = false;     // The display was given MPO
+  bool                extraKnown = false;
+  uint32_t            extra = 0;          // Planes beyond the first of each display, summed over all displays of the GPU
 };
 
 inline Report Parse (const Buffer& b)
@@ -132,6 +135,9 @@ inline Report Parse (const Buffer& b)
   r.reasons    = At <uint32_t> (b, 0x4E);
   r.outputs    = At <uint32_t> (b, 0x616);
   r.flipPlanes = At <uint32_t> (b, 0xA74B);
+  r.hasMpo     = At <uint8_t>  (b, 0x4D) != 0;
+  r.extraKnown = At <uint8_t>  (b, 0x4C) != 0;
+  r.extra      = r.extraKnown ? At <uint32_t> (b, 0x48) : 0;
 
   for (uint32_t i = 0; i < 16; i++)
   {
@@ -170,6 +176,8 @@ inline const char* Distrust (const Buffer& b, const Report& r, const Expected* w
   if (r.source     >= 16)                           return "its source is out of range";
   if (r.hwPlanes   ==  0 || r.hwPlanes > 32)        return "its hardware plane count is out of range";
   if (r.planes     ==  0 || r.planes > r.hwPlanes)  return "its plane count is out of range";
+  if (At <uint8_t> (b, 0x4C) > 1 || At <uint8_t> (b, 0x4D) > 1) return "its flags are out of range";
+  if (r.extra > r.hwPlanes)                         return "its shared plane count is out of range";
   if (r.flipPlanes >  16)                           return "its flip is out of range";
   if (r.reasons & ~kKnownReasons)                   return "it has unknown refusal bits";
   if (r.outputs    ==  0 || r.outputs > 64)         return "its output count is out of range";
@@ -225,7 +233,7 @@ inline std::string Summary (const Report& r)
 
   if (r.planes > 1)
   {
-    Append (s, "  MPO is available: %u planes offered (the GPU has %u), %u in use\n", r.planes, r.hwPlanes, r.visible);
+    Append (s, "  MPO is available: %u planes offered, %u in use\n", r.planes, r.visible);
 
     for (const auto& p : r.flip)
     {
@@ -260,7 +268,7 @@ inline std::string Details (const Report& r, const Buffer& b)
   std::string s;
 
   Append (s, "  Source                     : %u\n", r.source);
-  Append (s, "  Hardware planes (uncapped) : %u\n", r.hwPlanes);
+  Append (s, "  Hardware planes of the GPU : %u\n", r.hwPlanes);
   Append (s, "  Planes on this display     : %u\n", r.planes);
   Append (s, "  Refusal bits               : 0x%08X\n", r.reasons);
   Append (s, "  Planes in the last flip    : %u, %u with content\n", r.flipPlanes, r.visible);
@@ -280,7 +288,7 @@ inline std::string Details (const Report& r, const Buffer& b)
             At <uint32_t> (b, o + 0x258), At <uint32_t> (b, o + 0x250), At <uint32_t> (b, o + 0x0D));
   }
 
-  // Unidentified fields, printed so that runs can be compared
-  Append (s, "  Raw 48/4C/4D               : %u / %u / %u\n", At <uint32_t> (b, 0x48), At <uint8_t> (b, 0x4C), At <uint8_t> (b, 0x4D));
+  Append (s, "  Display has MPO            : %s\n", r.hasMpo ? "yes" : "no");
+  if (r.extraKnown) Append (s, "  Planes beyond the firsts   : %u, for all displays together\n", r.extra);
   return s;
 }

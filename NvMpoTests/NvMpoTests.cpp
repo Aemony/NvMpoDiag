@@ -36,6 +36,9 @@ static Buffer GoodAnswer (void)
   Put <uint32_t> (b, 0x3C, 1);
   Put <uint32_t> (b, 0x40, 8);
   Put <uint32_t> (b, 0x44, 3);
+  Put <uint32_t> (b, 0x48, 2);
+  Put <uint8_t>  (b, 0x4C, 1);
+  Put <uint8_t>  (b, 0x4D, 1);
   Put <uint32_t> (b, 0x616, 1);
   Put <uint32_t> (b, 0x61A + 0x258, 0x1100);
   Put <uint32_t> (b, 0xA74B, 3);
@@ -63,6 +66,11 @@ static void TestAnswers (void)
   CHECK (Distrust (b, r, &kWin) == nullptr && Distrust (b, r, nullptr) == nullptr);
   CHECK (r.planes == 3 && r.hwPlanes == 8 && r.outputs == 1 && r.reasons == 0 && r.flipPlanes == 3);
   CHECK (r.flip.size () == 3 && r.visible == 2 && r.flip [2].empty);
+  CHECK (r.hasMpo && r.extraKnown && r.extra == 2);
+
+  Buffer stale = b;
+  Put <uint8_t> (stale, 0x4C, 0); // The shared count is not valid
+  CHECK (! Parse (stale).extraKnown && Parse (stale).extra == 0);
 
   const Expected otherSource = { 0, 0x1100 }, otherTarget = { 1, 0x1101 };
   CHECK (Distrust (b, r, &otherSource) && Distrust (b, r, &otherTarget));
@@ -79,6 +87,8 @@ static void TestAnswers (void)
   CHECK (! Altered <uint32_t> (0x4E, 0xFEF));
   CHECK (Altered <uint32_t> (0x616, 0) && Altered <uint32_t> (0x616, 65) && Altered <uint32_t> (0x616, 0xFFFFFFFF));
   CHECK (Altered <uint32_t> (0x61A + 0x258, 0x1200));
+  CHECK (Altered <uint32_t> (0x48, 9)  && ! Altered <uint32_t> (0x48, 8));
+  CHECK (Altered <uint8_t>  (0x4C, 2)  && Altered <uint8_t> (0x4D, 2) && ! Altered <uint8_t> (0x4C, 0) && ! Altered <uint8_t> (0x4D, 0));
   CHECK (Altered <uint32_t> (0xA74B, 17));
   CHECK (Altered <int32_t>  (0xA74F, -1) && Altered <int32_t> (0xA74F, 16));
   CHECK (Altered <int32_t>  (0xA753, 70000) && Altered <int32_t> (0xA753, 5000) && Altered <int32_t> (0xA757, 3000));
@@ -99,7 +109,7 @@ static std::string SummaryOf (uint32_t planes, uint32_t reasons, uint32_t output
 static void TestText (void)
 {
   std::string s = SummaryOf (3, 0, 1);
-  CHECK (Has (s, "MPO is available: 3 planes offered (the GPU has 8), 2 in use"));
+  CHECK (Has (s, "MPO is available: 3 planes offered, 2 in use") && ! Has (s, "GPU has"));
   CHECK (Has (s, "Plane 1: 1541 x 949 shown at (96, 190) as 1541 x 949") && ! Has (s, "Plane 2"));
 
   for (uint32_t outputs : { 1u, 2u }) {
@@ -114,6 +124,76 @@ static void TestText (void)
   const Buffer b = GoodAnswer ();
   s = Details (Parse (b), b);
   CHECK (Has (s, "3, 2 with content") && Has (s, "id 2, empty") && Has (s, "id 0x00001100"));
+}
+
+// ---------------------------------------------------------------------------
+// Graphics cards
+// ---------------------------------------------------------------------------
+static Report Offer (uint32_t planes, uint32_t extra, bool mpo = true, uint32_t hw = 8, bool extraKnown = true)
+{
+  Report r;
+  r.planes = planes; r.hwPlanes = hw; r.hasMpo = mpo; r.extraKnown = extraKnown; r.extra = extraKnown ? extra : 0; r.outputs = 1;
+  return r;
+}
+
+static Gpu Card (const std::vector <Report>& reports, bool complete = true)
+{
+  Gpu g;
+  g.name = "Card";
+  g.complete = complete;
+  for (const auto& r : reports) g.Add (r);
+  return g;
+}
+
+static void TestGpu (void)
+{
+  // Dynamic sharing: both are offered 3, but own 2 each
+  Gpu g = Card ({ Offer (3, 2), Offer (3, 2) });
+  CHECK (g.OwnedKnown () && g.Owned () == 4 && g.WithScaler () == 4 && g.Overlaps () && g.total == 8);
+  std::string s = Summary (g);
+  CHECK (Has (s, "Hardware scanout planes    : 8\n") && Has (s, "Assigned for MPO         : 4, to 2 displays\n") && Has (s, "Other                    : 4\n"));
+  CHECK (Has (s, "were offered 6 MPO planes") && Has (s, "does not report how many"));
+
+  // Fixed split: nothing overlaps
+  g = Card ({ Offer (2, 2), Offer (2, 2) });
+  CHECK (g.Owned () == 4 && ! g.Overlaps () && ! Has (Summary (g), "offered") && Has (Summary (g), ": 4, to 2 displays"));
+
+  // No sharing: one display has all planes, and the other has none of them
+  g = Card ({ Offer (4, 3), Offer (1, 3, false) });
+  CHECK (g.Owned () == 4 && g.mpoDisplays == 1 && g.WithScaler () == 4 && ! g.Overlaps () && Has (Summary (g), ": 4, to 1 display\n"));
+
+  // One of them is refused, and the other is limited to 3
+  g = Card ({ Offer (3, 2), Offer (1, 2, false) });
+  CHECK (g.Owned () == 3 && g.WithScaler () == 3 && Has (Summary (g), ": 3, to 1 display\n") && Has (Summary (g), "Other                    : 5\n"));
+
+  // A display that did not answer leaves only the lower bound
+  g = Card ({ Offer (3, 2) }, false);
+  CHECK (! g.OwnedKnown () && ! g.Overlaps () && g.WithScaler () == 3 && Has (Summary (g), "Assigned for MPO         : unknown\n") && ! Has (Summary (g), "Other"));
+
+  // The shared count is not valid
+  g = Card ({ Offer (3, 7, true, 8, false), Offer (2, 7, true, 8, false) });
+  CHECK (! g.OwnedKnown () && g.WithScaler () == 3 && Has (Summary (g), "Assigned for MPO         : unknown\n"));
+
+  // MPO is off in the driver
+  g = Card ({ Offer (1, 0, false, 1), Offer (1, 0, false, 1) });
+  CHECK (g.total == 0 && ! g.OwnedKnown () && Has (Summary (g), "unknown, as MPO is off"));
+
+  // MPO is on, but refused on all displays
+  g = Card ({ Offer (1, 0, false) });
+  CHECK (g.WithScaler () == 0 && Has (Summary (g), "Assigned for MPO         : 0\n") && Has (Summary (g), "Other                    : 8\n"));
+
+  g = Card ({ Offer (1, 0, false) }, false);
+  CHECK (Has (Summary (g), "Assigned for MPO         : unknown\n"));
+
+  // All planes have a scaler
+  g = Card ({ Offer (4, 3, true, 4) });
+  CHECK (g.WithScaler () == 4 && Has (Summary (g), "Other                    : 0\n") && ! Has (Summary (g), "scaler"));
+
+  // Never more than there are
+  g = Card ({ Offer (3, 3, true, 3), Offer (3, 3, true, 3) });
+  CHECK (g.WithScaler () == 3 && Has (Summary (g), "Assigned for MPO         : unknown\n") && ! Has (Summary (g), "offered"));
+
+  CHECK (Summary (Gpu { }).empty ());
 }
 
 // ---------------------------------------------------------------------------
@@ -196,11 +276,16 @@ static void TestJson (void)
   ok.report    = Parse (GoodAnswer ());
   ok.hasReport = true;
   bad.error    = "Rejected.";
+  ok.gpu       = 0;
+  run.gpus     = { Card ({ Offer (3, 2), Offer (3, 2) }), Card ({ Offer (1, 0, false, 1) }) };
   run.displays = { ok, bad };
 
   std::string s = ToJson (run);
   CHECK (Valid (s) && Has (s, "\"available\": true") && Has (s, "\"planesInUse\": 2") && Has (s, "\"mpo\": null") && Has (s, "\"refusals\": []"));
   CHECK (Has (s, "\\\\\\\\.\\\\DISPLAY1") && Has (s, "\"empty\": true"));
+  CHECK (Has (s, "\"mpoPlanes\": 4") && Has (s, "\"offersOverlap\": true") && Has (s, "\"hardwarePlanes\": 8") && Has (s, "\"withScalerAtLeast\": 4") && Has (s, "\"withoutScalerAtMost\": 4"));
+  CHECK (Has (s, "\"mpoPlanes\": null") && Has (s, "\"hardwarePlanes\": null") && Has (s, "\"withScalerAtLeast\": null") && Has (s, "\"withoutScalerAtMost\": null"));
+  CHECK (Has (s, "\"gpu\": 0") && Has (s, "\"gpu\": null"));
 
   run.displays [0].report.planes  = 1;
   run.displays [0].report.reasons = 0x280;
@@ -417,6 +502,7 @@ int main (void)
 {
   TestAnswers      ();
   TestText         ();
+  TestGpu          ();
   TestJson         ();
   TestDriverFile   ();
   TestRegistry     ();

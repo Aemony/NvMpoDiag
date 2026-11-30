@@ -29,10 +29,13 @@ remove the values there.
 
 Run `NvMpoDiag.exe`. The driver only answers elevated processes. It prints for each display:
 
-- the number of planes offered, and the GPU's hardware total
+- the number of planes offered
 - why MPO is refused, where the driver exports a reason
 - how many outputs (display heads) the driver uses for the display
 - the planes used in the last flip, with their rectangles
+
+For each graphics card, it prints the hardware scanout planes, and how many of them are assigned
+to displays for MPO. MPO needs planes with a scaler, but the driver does not report how many have one.
 
 | Option | Effect |
 |---|---|

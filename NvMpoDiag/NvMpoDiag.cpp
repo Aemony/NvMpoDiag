@@ -127,7 +127,7 @@ static bool IsElevated (void)
   return ok;
 }
 
-struct Display { std::wstring gdi; std::wstring monitor; };
+struct Display { std::wstring gdi, monitor, gpu; };
 
 static std::vector <Display> NvidiaDisplays (void)
 {
@@ -150,7 +150,7 @@ static std::vector <Display> NvidiaDisplays (void)
       const size_t b = id.find (L'\\', a + 1);
       id = id.substr (a + 1, b == std::wstring::npos ? b : b - a - 1);
     }
-    out.push_back ({ dd.DeviceName, id });
+    out.push_back ({ dd.DeviceName, id, dd.DeviceString });
   }
   return out;
 }
@@ -251,8 +251,18 @@ static bool LoadFile (const Options& o, Run& run)
   res.source   = res.report.source;
 
   Say (o, Utf8 (o.load) + "\n");
-  if (ok) Say (o, Summary (res.report) + (o.verbose ? Details (res.report, buf) : ""));
-  else    Say (o, "  " + res.error + "\n");
+  if (ok)
+  {
+    // Other displays of the GPU are not a part of the file
+    Gpu gpu;
+    gpu.complete = false;
+    gpu.Add (res.report);
+    run.gpus.push_back (gpu);
+    res.gpu = 0;
+
+    Say (o, Summary (res.report) + (o.verbose ? Details (res.report, buf) : "") + Summary (gpu));
+  }
+  else Say (o, "  " + res.error + "\n");
 
   run.displays.push_back (res);
   return ok;
@@ -294,7 +304,9 @@ static bool AskDriver (const Options& o, Run& run)
   auto pEsc   = reinterpret_cast <KMTEscape_pfn>       (GetProcAddress (hGdi, "D3DKMTEscape"));
   if (! pOpen || ! pClose || ! pEsc) { run.error = "D3DKMT is unavailable."; return false; }
 
-  bool allOk = true;
+  bool               allOk = true;
+  std::vector <LUID> adapters; // Same order as run.gpus
+  bool               orphan = false;
 
   for (const auto& disp : NvidiaDisplays ())
   {
@@ -326,6 +338,15 @@ static bool AskDriver (const Options& o, Run& run)
     else
     {
       res.source = open.VidPnSourceId;
+
+      size_t gpu = 0;
+      while (gpu < adapters.size () && memcmp (&adapters [gpu], &open.AdapterLuid, sizeof (LUID)) != 0) gpu++;
+      if (gpu == adapters.size ()) {
+        adapters.push_back (open.AdapterLuid);
+        run.gpus.emplace_back ();
+        run.gpus.back ().name = Utf8 (disp.gpu);
+      }
+      res.gpu = static_cast <int> (gpu);
       if (o.verbose || o.dry) Append (text, "  VidPn source %u, target 0x%08X\n", res.source, res.target);
 
       if (! o.dry)
@@ -367,13 +388,23 @@ static bool AskDriver (const Options& o, Run& run)
         }
       }
 
+      if (res.hasReport) run.gpus [gpu].Add (res.report);
+      else               run.gpus [gpu].complete = false;
+
       KMT_CLOSEADAPTER close = { open.hAdapter };
       pClose (&close);
     }
 
     if (! res.error.empty ()) { text += "  " + res.error + "\n"; allOk = false; }
+    orphan |= (res.gpu < 0);
     Say (o, text);
     run.displays.push_back (res);
+  }
+
+  // A display that could not be matched with a GPU may belong to any of them
+  for (auto& gpu : run.gpus) {
+    if (orphan) gpu.complete = false;
+    Say (o, Summary (gpu));
   }
 
   if (run.displays.empty ()) { run.error = "No active displays found on an NVIDIA GPU."; return false; }

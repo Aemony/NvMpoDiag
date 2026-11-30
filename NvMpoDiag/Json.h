@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "Gpu.h"
 #include "Report.h"
 
 constexpr int kJsonFormat = 1;
@@ -14,6 +15,7 @@ struct Result
   std::string name, monitor, device;             // UTF-8
   uint32_t    width = 0, height = 0, refresh = 0; // As reported by Windows
   uint32_t    source = 0, target = 0;
+  int         gpu = -1;                          // Index into Run::gpus, negative if unknown
   std::string error;                             // Empty if there is a report
   bool        hasReport = false;
   Report      report;
@@ -25,6 +27,7 @@ struct Run
   std::string          driver;
   bool                 verified = false;
   std::string          error;                    // Set if no display could be asked about
+  std::vector <Gpu>    gpus;
   std::vector <Result> displays;
 };
 
@@ -76,6 +79,25 @@ inline std::string ToJson (const Run& run)
   s += "  \"driver\": "   + (run.driver.empty () ? std::string ("null") : JsonString (run.driver)) + ",\n";
   s += std::string ("  \"verified\": ") + (run.verified ? "true" : "false") + ",\n";
   s += "  \"error\": "    + JsonError (run.error) + ",\n";
+  s += "  \"gpus\": [";
+
+  auto Number = [](bool known, uint32_t n) { return known ? std::to_string (n) : std::string ("null"); };
+
+  for (size_t i = 0; i < run.gpus.size (); i++)
+  {
+    const Gpu& g = run.gpus [i];
+    const bool scaler = (g.WithScaler () > 0);
+
+    s += (i ? ",\n    {\n" : "\n    {\n");
+    s += "      \"name\": " + JsonString (g.name) + ",\n";
+    s += "      \"mpoPlanes\": "             + Number (g.OwnedKnown (), g.Owned ()) + ",\n";
+    s += std::string ("      \"offersOverlap\": ") + (g.Overlaps () ? "true" : "false") + ",\n";
+    s += "      \"hardwarePlanes\": "        + Number (g.total != 0, g.total) + ",\n";
+    s += "      \"withScalerAtLeast\": "     + Number (scaler, g.WithScaler ()) + ",\n";
+    s += "      \"withoutScalerAtMost\": "   + Number (scaler && g.total != 0, g.total - std::min (g.total, g.WithScaler ())) + "\n    }";
+  }
+
+  s += run.gpus.empty () ? "],\n" : "\n  ],\n";
   s += "  \"displays\": [";
 
   for (size_t i = 0; i < run.displays.size (); i++)
@@ -86,6 +108,7 @@ inline std::string ToJson (const Run& run)
     s += "      \"name\": "    + JsonString (d.name)    + ",\n";
     s += "      \"monitor\": " + JsonString (d.monitor) + ",\n";
     s += "      \"device\": "  + JsonString (d.device)  + ",\n";
+    s += "      \"gpu\": " + Number (d.gpu >= 0, static_cast <uint32_t> (d.gpu)) + ",\n";
     Append (s, "      \"source\": %u,\n      \"target\": %u,\n", d.source, d.target);
     Append (s, "      \"mode\": { \"width\": %u, \"height\": %u, \"refresh\": %u },\n", d.width, d.height, d.refresh);
     s += "      \"error\": " + JsonError (d.error) + ",\n";
@@ -94,7 +117,7 @@ inline std::string ToJson (const Run& run)
 
     const Report& r = d.report;
     s += std::string ("      \"mpo\": {\n        \"available\": ") + (r.planes > 1 ? "true" : "false") + ",\n";
-    Append (s, "        \"planesOffered\": %u,\n        \"planesHardware\": %u,\n        \"planesInUse\": %u,\n", r.planes, r.hwPlanes, r.visible);
+    Append (s, "        \"planesOffered\": %u,\n        \"planesInUse\": %u,\n", r.planes, r.visible);
     Append (s, "        \"outputs\": %u,\n        \"refusalBits\": %u,\n        \"refusals\": [", r.outputs, r.reasons);
 
     bool first = true;
