@@ -35,7 +35,9 @@ Run `NvMpoDiag.exe`. The driver only answers elevated processes. It prints for e
 - the planes used in the last flip, with their rectangles
 
 For each graphics card, it prints the hardware scanout planes, and how many of them are assigned
-to displays for MPO. MPO needs planes with a scaler, but the driver does not report how many have one.
+to displays for MPO. The driver only assigns planes with a scaler to displays with MPO, including
+for their desktop, but does not report how many have one. The registry values that NvMpoConfig
+changes are printed as well, as they are stored now.
 
 | Option | Effect |
 |---|---|

@@ -91,6 +91,12 @@ namespace mpo
     return st;
   }
 
+  // Volatile key with the values that Windows started with, see KeepBaseline
+  inline std::wstring BaselinePath (const std::wstring& driverKey)
+  {
+    return L"SOFTWARE\\NvMpoConfig\\SinceBoot\\" + driverKey.substr (driverKey.rfind (L'\\') + 1);
+  }
+
   // The values from before the first change since Windows started are kept in a volatile key,
   //   which Windows discards on restart. That tells whether the driver, which only reads the
   //   values when it loads, is running with what is stored now.

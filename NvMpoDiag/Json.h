@@ -94,7 +94,16 @@ inline std::string ToJson (const Run& run)
     s += std::string ("      \"offersOverlap\": ") + (g.Overlaps () ? "true" : "false") + ",\n";
     s += "      \"hardwarePlanes\": "        + Number (g.total != 0, g.total) + ",\n";
     s += "      \"withScalerAtLeast\": "     + Number (scaler, g.WithScaler ()) + ",\n";
-    s += "      \"withoutScalerAtMost\": "   + Number (scaler && g.total != 0, g.total - std::min (g.total, g.WithScaler ())) + "\n    }";
+    s += "      \"withoutScalerAtMost\": "   + Number (scaler && g.total != 0, g.total - std::min (g.total, g.WithScaler ())) + ",\n";
+
+    if (! g.registryRead) { s += "      \"registry\": null\n    }"; continue; }
+
+    auto Optional = [&](const std::optional <uint32_t>& v) { return Number (v.has_value (), v.value_or (0)); };
+    s += "      \"registry\": {\n";
+    s += "        \"mpoControl\": "                + Optional (g.registry.control)     + ",\n";
+    s += "        \"mpoUserControl\": "            + Optional (g.registry.userControl) + ",\n";
+    s += "        \"maxExposedPlanesPerSource\": " + Optional (g.registry.maxPlanes)   + ",\n";
+    s += std::string ("        \"restartPending\": ") + (g.restartPending ? "true" : "false") + "\n      }\n    }";
   }
 
   s += run.gpus.empty () ? "],\n" : "\n  ],\n";

@@ -152,7 +152,7 @@ static void TestGpu (void)
   CHECK (g.OwnedKnown () && g.Owned () == 4 && g.WithScaler () == 4 && g.Overlaps () && g.total == 8);
   std::string s = Summary (g);
   CHECK (Has (s, "Hardware scanout planes    : 8\n") && Has (s, "Assigned for MPO         : 4, to 2 displays\n") && Has (s, "Other                    : 4\n"));
-  CHECK (Has (s, "were offered 6 MPO planes") && Has (s, "does not report how many"));
+  CHECK (Has (s, "were offered 6 MPO planes") && Has (s, "including for their\n  desktop") && Has (s, "does not report how many"));
 
   // Fixed split: nothing overlaps
   g = Card ({ Offer (2, 2), Offer (2, 2) });
@@ -194,6 +194,27 @@ static void TestGpu (void)
   CHECK (g.WithScaler () == 3 && Has (Summary (g), "Assigned for MPO         : unknown\n") && ! Has (Summary (g), "offered"));
 
   CHECK (Summary (Gpu { }).empty ());
+
+  // Registry values
+  g = Card ({ Offer (3, 2), Offer (3, 2) });
+  CHECK (! Has (Summary (g), "Registry"));
+  g.hasRegistry = true;
+  CHECK (Has (Summary (g), "Registry values\n    Could not be read\n"));
+  g.registryRead = true;
+  CHECK (Has (Summary (g), "MpoControl               : not set\n") && Has (Summary (g), "MpoUserControl           : not set\n") &&
+         Has (Summary (g), "MaxExposedPlanesPerSource: not set\n") && Has (Summary (g), "Driver default."));
+  g.registry.control = 3; g.registry.userControl = 0xD; g.registry.maxPlanes = 4;
+  CHECK (Has (Summary (g), "MpoControl               : 0x3\n") && Has (Summary (g), "MpoUserControl           : 0xD\n") &&
+         Has (Summary (g), "MaxExposedPlanesPerSource: 0x4\n") && Has (Summary (g), "can borrow planes"));
+  CHECK (! Has (Summary (g), "restarted"));
+  g.restartPending = true;
+  CHECK (Has (Summary (g), "not in effect until Windows has been restarted") && Has (Summary (g), "Assigned for MPO"));
+
+  Gpu only;                       // Nothing was asked of the driver
+  only.hasRegistry = only.registryRead = true;
+  CHECK (Summary (only).find ("\nGraphics card\n  Registry values\n") == 0);
+
+  CHECK (mpo::BaselinePath (L"SYSTEM\\Class\\{x}\\0006") == L"SOFTWARE\\NvMpoConfig\\SinceBoot\\0006");
 }
 
 // ---------------------------------------------------------------------------
@@ -278,6 +299,8 @@ static void TestJson (void)
   bad.error    = "Rejected.";
   ok.gpu       = 0;
   run.gpus     = { Card ({ Offer (3, 2), Offer (3, 2) }), Card ({ Offer (1, 0, false, 1) }) };
+  run.gpus [0].hasRegistry = run.gpus [0].registryRead = true;
+  run.gpus [0].registry.control = 3; run.gpus [0].registry.userControl = 0xD;
   run.displays = { ok, bad };
 
   std::string s = ToJson (run);
@@ -286,6 +309,7 @@ static void TestJson (void)
   CHECK (Has (s, "\"mpoPlanes\": 4") && Has (s, "\"offersOverlap\": true") && Has (s, "\"hardwarePlanes\": 8") && Has (s, "\"withScalerAtLeast\": 4") && Has (s, "\"withoutScalerAtMost\": 4"));
   CHECK (Has (s, "\"mpoPlanes\": null") && Has (s, "\"hardwarePlanes\": null") && Has (s, "\"withScalerAtLeast\": null") && Has (s, "\"withoutScalerAtMost\": null"));
   CHECK (Has (s, "\"gpu\": 0") && Has (s, "\"gpu\": null"));
+  CHECK (Has (s, "\"mpoControl\": 3") && Has (s, "\"mpoUserControl\": 13") && Has (s, "\"maxExposedPlanesPerSource\": null") && Has (s, "\"restartPending\": false") && Has (s, "\"registry\": null"));
 
   run.displays [0].report.planes  = 1;
   run.displays [0].report.reasons = 0x280;

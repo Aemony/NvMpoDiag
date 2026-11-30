@@ -74,12 +74,7 @@ static const Gpu* SelectedGpu (HWND hDlg)
   return (i >= 0 && static_cast <size_t> (i) < g_gpus.size ()) ? &g_gpus [i] : nullptr;
 }
 
-// Volatile key with the values that Windows started with
-static std::wstring BaselinePath (const Gpu& gpu)
-{
-  const size_t slash = gpu.keyPath.rfind (L'\\');
-  return L"SOFTWARE\\NvMpoConfig\\SinceBoot\\" + gpu.keyPath.substr (slash + 1);
-}
+
 
 // ---------------------------------------------------------------------------
 static const int kModeIds [] = { IDC_MODE_DEFAULT, IDC_MODE_OFF, IDC_MODE_SPLIT, IDC_MODE_CUSTOM };
@@ -202,7 +197,7 @@ static void LoadSelected (HWND hDlg)
     g_usable = (st == ERROR_SUCCESS);
     if (! g_usable)
       SetDlgItemTextW (hDlg, IDC_STATUS, (L"Could not read the values: " + ErrorText (st)).c_str ());
-    else if (mpo::IsRestartPending (HKEY_LOCAL_MACHINE, BaselinePath (*gpu), g_saved))
+    else if (mpo::IsRestartPending (HKEY_LOCAL_MACHINE, mpo::BaselinePath (gpu->keyPath), g_saved))
       SetDlgItemTextW (hDlg, IDC_STATUS, L"Restart pending: these values apply once Windows has been restarted.");
     else
       SetDlgItemTextW (hDlg, IDC_STATUS, L"");
@@ -224,7 +219,7 @@ static void Save (HWND hDlg, const mpo::Values& values)
     // Not being able to keep the old values only costs the restart hint
     mpo::Values before;
     if (mpo::Read (hKey, before) == ERROR_SUCCESS)
-      mpo::KeepBaseline (HKEY_LOCAL_MACHINE, BaselinePath (*gpu), before);
+      mpo::KeepBaseline (HKEY_LOCAL_MACHINE, mpo::BaselinePath (gpu->keyPath), before);
 
     st = mpo::Write (hKey, values);
     RegCloseKey (hKey);
