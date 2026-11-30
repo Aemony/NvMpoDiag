@@ -6,6 +6,7 @@ administrator rights.
 - **NvMpoDiag** shows why the display driver does or does not offer MPO on each display.
 - **NvMpoConfig** changes the registry values that control MPO in the driver.
 
+Builds are published under [Releases](https://github.com/Aemony/NvMpoDiag/releases).
 `build.bat`, or `NvMpoDiag.sln`, builds both into `bin\`. It needs Visual Studio with the C++ tools.
 
 ## NvMpoConfig

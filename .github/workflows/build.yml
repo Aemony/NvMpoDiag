@@ -1,0 +1,121 @@
+name: Build
+
+# Every push and pull request is built. A release is published when a version tag such as
+#   v1.0.0 is pushed, or when the workflow is run by hand on main with a version.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 1.0.0 (leave empty to only build)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine version
+        id: version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $version = ''
+          if     ($env:GITHUB_REF_TYPE -eq 'tag') { $version = $env:GITHUB_REF_NAME }
+          elseif ($env:INPUT_VERSION)             { $version = $env:INPUT_VERSION.Trim() }
+
+          if ($version) {
+            $version = $version -replace '^v', ''
+            if ($version -notmatch '\A\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?\z') { throw 'The version must look like 1.0.0 or 1.0.0-beta.1.' }
+            if ($env:GITHUB_REF_TYPE -ne 'tag' -and $env:GITHUB_REF -ne 'refs/heads/main') { throw 'Releases can only be made from main or a tag.' }
+            Write-Host "Releasing $version"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Build
+        shell: cmd
+        run: call build.bat
+
+      - name: Package
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          foreach ($name in 'NvMpoDiag', 'NvMpoConfig') {
+            if (-not (Test-Path "bin\$name.exe")) { throw "$name.exe was not built." }
+          }
+          $suffix = if ($env:VERSION) { $env:VERSION } else { $env:GITHUB_SHA.Substring(0, 7) }
+
+          New-Item -ItemType Directory package, dist | Out-Null
+          Copy-Item bin\NvMpoDiag.exe, bin\NvMpoConfig.exe, README.md package
+          $zip = "dist\NvMpoDiag-$suffix.zip"
+          Compress-Archive -Path package\* -DestinationPath $zip
+
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD\$zip.sha256", "$hash  $(Split-Path $zip -Leaf)`n")
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: NvMpoDiag
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && needs.build.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: NvMpoDiag
+          path: dist
+
+      - name: Verify
+        working-directory: dist
+        run: sha256sum --check *.sha256
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # The release job creates the tag when it was started by hand
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            args=(--verify-tag)
+          else
+            tag="v$VERSION"
+            if gh api "repos/$GH_REPO/git/ref/tags/$tag" --silent 2>/dev/null; then
+              echo "::error::The tag $tag already exists."
+              exit 1
+            fi
+            args=(--target "$GITHUB_SHA")
+          fi
+
+          case "$VERSION" in *-*) args+=(--prerelease) ;; esac
+
+          gh release create "$tag" dist/* --title "NvMpoDiag $VERSION" --generate-notes "${args[@]}"
