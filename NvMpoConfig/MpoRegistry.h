@@ -113,15 +113,21 @@ namespace mpo
     return st;
   }
 
-  inline bool IsRestartPending (HKEY hRoot, const std::wstring& path, const Values& current)
+  // False if nothing was changed since Windows started
+  inline bool ReadBaseline (HKEY hRoot, const std::wstring& path, Values& out)
   {
-    HKEY   hKey = nullptr;
-    Values baseline;
+    HKEY hKey = nullptr;
     if (RegOpenKeyExW (hRoot, path.c_str (), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) return false;
 
-    const bool ok = (Read (hKey, baseline) == ERROR_SUCCESS);
+    const bool ok = (Read (hKey, out) == ERROR_SUCCESS);
     RegCloseKey (hKey);
-    return ok && baseline != current;
+    return ok;
+  }
+
+  inline bool IsRestartPending (HKEY hRoot, const std::wstring& path, const Values& current)
+  {
+    Values baseline;
+    return ReadBaseline (hRoot, path, baseline) && baseline != current;
   }
 
   // What the driver makes of a combination of values

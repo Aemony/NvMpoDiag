@@ -26,7 +26,8 @@ struct Gpu
   bool        hasRegistry    = false; // The registry was looked at
   bool        registryRead   = false; // ... and could be read
   bool        restartPending = false; // It was changed by NvMpoConfig since Windows started
-  mpo::Values registry;
+  mpo::Values registry;           // As stored now
+  mpo::Values inEffect;           // From before the changes, if a restart is pending
 
   void Add (const Report& r)
   {
@@ -62,23 +63,44 @@ inline std::string RegistryText (const Gpu& g)
   std::string s;
   if (! g.hasRegistry) return s;
 
-  Append (s, "\n  Registry values%s\n", g.restartPending ? " (changed, and not in effect until Windows has been restarted)" : "");
+  Append (s, "\n  Registry values%s\n", g.restartPending ? " (changed, and Windows has not been restarted)" : "");
   if (! g.registryRead) { Append (s, "    Could not be read\n"); return s; }
 
-  auto Value = [&](const char* name, const std::optional <uint32_t>& v)
+  auto Hex = [](const std::optional <uint32_t>& v)
   {
-    if (v) Append (s, "    %-25s: 0x%X\n",    name, *v);
-    else   Append (s, "    %-25s: not set\n", name);
+    std::string out;
+    if (v) Append (out, "0x%X", *v);
+    else   out = "not set";
+    return out;
   };
-  Value ("MpoControl",                g.registry.control);
-  Value ("MpoUserControl",            g.registry.userControl);
-  Value ("MaxExposedPlanesPerSource", g.registry.maxPlanes);
 
-  // The description only has ASCII characters
-  for (wchar_t c : L"    " + mpo::Describe (g.registry) + L"\n") s += static_cast <char> (c);
+  auto Value = [&](const char* name, const std::optional <uint32_t> mpo::Values::* field)
+  {
+    if (g.restartPending) Append (s, "    %-25s: %-10s  %s\n", name, Hex (g.registry.*field).c_str (), Hex (g.inEffect.*field).c_str ());
+    else                  Append (s, "    %-25s: %s\n",        name, Hex (g.registry.*field).c_str ());
+  };
+
+  if (g.restartPending) Append (s, "    %-25s  %-10s  %s\n", "", "Stored", "Likely in effect");
+  Value ("MpoControl",                &mpo::Values::control);
+  Value ("MpoUserControl",            &mpo::Values::userControl);
+  Value ("MaxExposedPlanesPerSource", &mpo::Values::maxPlanes);
+
+  // The descriptions only have ASCII characters
+  auto Describe = [&](const char* prefix, const mpo::Values& v)
+  {
+    s += prefix;
+    for (wchar_t c : mpo::Describe (v)) s += static_cast <char> (c);
+    s += "\n";
+  };
+
+  if (g.restartPending && mpo::Describe (g.registry) != mpo::Describe (g.inEffect))
+  {
+    Describe ("    Stored: ",           g.registry);
+    Describe ("    Likely in effect: ", g.inEffect);
+  }
+  else Describe ("    ", g.registry);
   return s;
 }
-
 inline std::string PlanesText (const Gpu& g)
 {
   std::string s;

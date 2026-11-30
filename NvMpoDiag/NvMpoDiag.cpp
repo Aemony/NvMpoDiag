@@ -304,7 +304,8 @@ static void ReadRegistry (KMTQueryAdapter_pfn pQuery, KMT_HANDLE hAdapter, Gpu& 
   out.registryRead = (mpo::Read (hKey, out.registry) == ERROR_SUCCESS);
   RegCloseKey (hKey);
 
-  if (out.registryRead) out.restartPending = mpo::IsRestartPending (HKEY_LOCAL_MACHINE, mpo::BaselinePath (path), out.registry);
+  if (out.registryRead)
+    out.restartPending = mpo::ReadBaseline (HKEY_LOCAL_MACHINE, mpo::BaselinePath (path), out.inEffect) && out.inEffect != out.registry;
 }
 
 // Returns true if all displays were answered for

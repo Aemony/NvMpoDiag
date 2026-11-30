@@ -207,8 +207,23 @@ static void TestGpu (void)
   CHECK (Has (Summary (g), "MpoControl               : 0x3\n") && Has (Summary (g), "MpoUserControl           : 0xD\n") &&
          Has (Summary (g), "MaxExposedPlanesPerSource: 0x4\n") && Has (Summary (g), "can borrow planes"));
   CHECK (! Has (Summary (g), "restarted"));
+  CHECK (! Has (Summary (g), "in effect") && ! Has (Summary (g), "Stored"));
+
+  // A restart is pending
   g.restartPending = true;
-  CHECK (Has (Summary (g), "not in effect until Windows has been restarted") && Has (Summary (g), "Assigned for MPO"));
+  g.inEffect.userControl = 0x5;
+  s = Summary (g);
+  CHECK (Has (s, "Windows has not been restarted") && Has (s, "Assigned for MPO"));
+  CHECK (Has (s, "\n                               Stored      Likely in effect\n"));
+  CHECK (Has (s, "MpoControl               : 0x3         not set\n") && Has (s, "MpoUserControl           : 0xD         0x5\n") &&
+         Has (s, "MaxExposedPlanesPerSource: 0x4         not set\n"));
+  CHECK (Has (s, "Stored: MPO is on for several displays. Displays can borrow") && Has (s, "Likely in effect: Driver default."));
+
+  // The same mode is only described once
+  g.inEffect = g.registry;
+  g.inEffect.maxPlanes.reset ();
+  s = Summary (g);
+  CHECK (Has (s, "MaxExposedPlanesPerSource: 0x4         not set\n") && ! Has (s, "Stored: ") && Has (s, "    MPO is on for several displays."));
 
   Gpu only;                       // Nothing was asked of the driver
   only.hasRegistry = only.registryRead = true;
@@ -310,6 +325,14 @@ static void TestJson (void)
   CHECK (Has (s, "\"mpoPlanes\": null") && Has (s, "\"hardwarePlanes\": null") && Has (s, "\"withScalerAtLeast\": null") && Has (s, "\"withoutScalerAtMost\": null"));
   CHECK (Has (s, "\"gpu\": 0") && Has (s, "\"gpu\": null"));
   CHECK (Has (s, "\"mpoControl\": 3") && Has (s, "\"mpoUserControl\": 13") && Has (s, "\"maxExposedPlanesPerSource\": null") && Has (s, "\"restartPending\": false") && Has (s, "\"registry\": null"));
+  CHECK (Has (s, "\"likelyInEffect\": { \"mpoControl\": 3, \"mpoUserControl\": 13, \"maxExposedPlanesPerSource\": null }"));
+
+  run.gpus [0].restartPending      = true;
+  run.gpus [0].inEffect.control    = 2;
+  run.gpus [0].inEffect.maxPlanes  = 4;
+  s = ToJson (run);
+  CHECK (Valid (s) && Has (s, "\"mpoControl\": 3") && Has (s, "\"restartPending\": true") &&
+         Has (s, "\"likelyInEffect\": { \"mpoControl\": 2, \"mpoUserControl\": null, \"maxExposedPlanesPerSource\": 4 }"));
 
   run.displays [0].report.planes  = 1;
   run.displays [0].report.reasons = 0x280;
@@ -494,6 +517,10 @@ static void TestRegistry (void)
   CHECK (! mpo::IsRestartPending (HKEY_CURRENT_USER, boot, mpo::Values { }) && mpo::IsRestartPending (HKEY_CURRENT_USER, boot, a));
   CHECK (mpo::KeepBaseline (HKEY_CURRENT_USER, boot, a) == ERROR_SUCCESS); // Only the first one is kept
   CHECK (! mpo::IsRestartPending (HKEY_CURRENT_USER, boot, mpo::Values { }) && mpo::IsRestartPending (HKEY_CURRENT_USER, boot, a));
+
+  mpo::Values kept;
+  CHECK (mpo::ReadBaseline (HKEY_CURRENT_USER, boot, kept) && kept == mpo::Values { });
+  CHECK (! mpo::ReadBaseline (HKEY_CURRENT_USER, boot + L"x", kept));
 
   // A volatile key cannot have children that are not
   HKEY hBoot = nullptr, hChild = nullptr;

@@ -103,7 +103,12 @@ inline std::string ToJson (const Run& run)
     s += "        \"mpoControl\": "                + Optional (g.registry.control)     + ",\n";
     s += "        \"mpoUserControl\": "            + Optional (g.registry.userControl) + ",\n";
     s += "        \"maxExposedPlanesPerSource\": " + Optional (g.registry.maxPlanes)   + ",\n";
-    s += std::string ("        \"restartPending\": ") + (g.restartPending ? "true" : "false") + "\n      }\n    }";
+    s += std::string ("        \"restartPending\": ") + (g.restartPending ? "true" : "false") + ",\n";
+
+    // The same as the stored ones, unless a restart is pending
+    const mpo::Values& active = g.restartPending ? g.inEffect : g.registry;
+    s += "        \"likelyInEffect\": { \"mpoControl\": " + Optional (active.control) + ", \"mpoUserControl\": " + Optional (active.userControl) +
+         ", \"maxExposedPlanesPerSource\": " + Optional (active.maxPlanes) + " }\n      }\n    }";
   }
 
   s += run.gpus.empty () ? "],\n" : "\n  ],\n";
