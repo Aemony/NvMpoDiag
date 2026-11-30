@@ -1,5 +1,6 @@
 // NvMpoConfig - Changes the registry values that control MPO in NVIDIA's display driver.
 
+#include "../Common/Adapter.h"
 #include "MpoRegistry.h"
 #include "resource.h"
 #include "Version.h"
@@ -181,6 +182,17 @@ static void ToControls (HWND hDlg)
   Refresh (hDlg);
 }
 
+// Whether the values are in effect, which changes without us when the driver is restarted
+static void ShowPending (HWND hDlg)
+{
+  const Gpu* gpu = SelectedGpu (hDlg);
+  if (! gpu || ! g_usable) return;
+
+  const bool pending = mpo::IsRestartPending (HKEY_LOCAL_MACHINE, mpo::BaselinePath (gpu->keyPath),
+                                              adapter::IdFromDriverKey (gpu->keyPath), g_saved);
+  SetDlgItemTextW (hDlg, IDC_STATUS, pending ? L"Restart Windows or the display driver to apply these values." : L"");
+}
+
 static void LoadSelected (HWND hDlg)
 {
   g_saved  = { };
@@ -197,10 +209,8 @@ static void LoadSelected (HWND hDlg)
     g_usable = (st == ERROR_SUCCESS);
     if (! g_usable)
       SetDlgItemTextW (hDlg, IDC_STATUS, (L"Could not read the values: " + ErrorText (st)).c_str ());
-    else if (mpo::IsRestartPending (HKEY_LOCAL_MACHINE, mpo::BaselinePath (gpu->keyPath), g_saved))
-      SetDlgItemTextW (hDlg, IDC_STATUS, L"Restart pending: these values apply once Windows has been restarted.");
     else
-      SetDlgItemTextW (hDlg, IDC_STATUS, L"");
+      ShowPending (hDlg);
   }
   else SetDlgItemTextW (hDlg, IDC_STATUS, L"No NVIDIA graphics card was found.");
 
@@ -219,7 +229,7 @@ static void Save (HWND hDlg, const mpo::Values& values)
     // Not being able to keep the old values only costs the restart hint
     mpo::Values before;
     if (mpo::Read (hKey, before) == ERROR_SUCCESS)
-      mpo::KeepBaseline (HKEY_LOCAL_MACHINE, mpo::BaselinePath (gpu->keyPath), before);
+      mpo::KeepBaseline (HKEY_LOCAL_MACHINE, mpo::BaselinePath (gpu->keyPath), before, adapter::IdFromDriverKey (gpu->keyPath));
 
     st = mpo::Write (hKey, values);
     RegCloseKey (hKey);
@@ -249,7 +259,7 @@ static void Preset (HWND hDlg, uint32_t mode, uint32_t bits)
 static void RemoveAll (HWND hDlg)
 {
   if (MessageBoxW (hDlg, L"This removes MpoControl, MpoUserControl and MaxExposedPlanesPerSource, and returns to the driver's defaults "
-                         L"once Windows has been restarted.\n\nRemove all values?", kTitle,
+                         L"once Windows or the display driver has been restarted.\n\nRemove all values?", kTitle,
                          MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES)
     Save (hDlg, mpo::Values { });
 }
@@ -276,6 +286,10 @@ static INT_PTR CALLBACK DlgProc (HWND hDlg, UINT msg, WPARAM wParam, LPARAM)
       LoadSelected (hDlg);
       return TRUE;
     }
+
+    case WM_ACTIVATE:
+      if (LOWORD (wParam) != WA_INACTIVE) ShowPending (hDlg);
+      break;
 
     case WM_COMMAND:
       switch (LOWORD (wParam))

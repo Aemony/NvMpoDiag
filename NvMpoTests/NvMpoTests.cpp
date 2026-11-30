@@ -1,11 +1,13 @@
 // Tests of what can be tested without an NVIDIA driver. Registry tests use a key below HKCU that is removed again.
 
+#include "../Common/Adapter.h"
 #include "../NvMpoConfig/MpoRegistry.h"
 #include "../NvMpoDiag/DriverFile.h"
 #include "../NvMpoDiag/Json.h"
 #include "../NvMpoDiag/Report.h"
 
 #pragma comment (lib, "advapi32.lib")
+#pragma comment (lib, "user32.lib")
 
 static int g_checks = 0, g_failures = 0;
 
@@ -213,7 +215,7 @@ static void TestGpu (void)
   g.restartPending = true;
   g.inEffect.userControl = 0x5;
   s = Summary (g);
-  CHECK (Has (s, "Windows has not been restarted") && Has (s, "Assigned for MPO"));
+  CHECK (Has (s, "the driver has not been restarted") && Has (s, "Assigned for MPO"));
   CHECK (Has (s, "\n                               Stored      Likely in effect\n"));
   CHECK (Has (s, "MpoControl               : 0x3         not set\n") && Has (s, "MpoUserControl           : 0xD         0x5\n") &&
          Has (s, "MaxExposedPlanesPerSource: 0x4         not set\n"));
@@ -297,13 +299,14 @@ static void TestJson (void)
   Run run;
   run.version = "1.2.3";
   CHECK (Valid (ToJson (run)));
-  CHECK (Has (ToJson (run), "\"format\": 1") && Has (ToJson (run), "\"driver\": null") && Has (ToJson (run), "\"displays\": []"));
+  CHECK (Has (ToJson (run), "\"format\": 1") && Has (ToJson (run), "\"driver\": null") && Has (ToJson (run), "\"windows\": null") && Has (ToJson (run), "\"displays\": []"));
 
   run.error = "Not \"supported\"";
   CHECK (Valid (ToJson (run)) && Has (ToJson (run), "\"error\": \"Not \\\"supported\\\"\""));
 
   run.error.clear ();
   run.driver   = "621.35";
+  run.windows  = "26200.1234";
   run.verified = true;
 
   Result ok, bad;
@@ -319,6 +322,7 @@ static void TestJson (void)
   run.displays = { ok, bad };
 
   std::string s = ToJson (run);
+  CHECK (Has (s, "\"windows\": \"26200.1234\""));
   CHECK (Valid (s) && Has (s, "\"available\": true") && Has (s, "\"planesInUse\": 2") && Has (s, "\"mpo\": null") && Has (s, "\"refusals\": []"));
   CHECK (Has (s, "\\\\\\\\.\\\\DISPLAY1") && Has (s, "\"empty\": true"));
   CHECK (Has (s, "\"mpoPlanes\": 4") && Has (s, "\"offersOverlap\": true") && Has (s, "\"hardwarePlanes\": 8") && Has (s, "\"withScalerAtLeast\": 4") && Has (s, "\"withoutScalerAtMost\": 4"));
@@ -512,15 +516,36 @@ static void TestRegistry (void)
 
   // Pending restarts
   const std::wstring boot = root + L"_Boot\\SinceBoot\\0000";
-  CHECK (! mpo::IsRestartPending (HKEY_CURRENT_USER, boot, a));
-  CHECK (mpo::KeepBaseline (HKEY_CURRENT_USER, boot, mpo::Values { }) == ERROR_SUCCESS);
-  CHECK (! mpo::IsRestartPending (HKEY_CURRENT_USER, boot, mpo::Values { }) && mpo::IsRestartPending (HKEY_CURRENT_USER, boot, a));
-  CHECK (mpo::KeepBaseline (HKEY_CURRENT_USER, boot, a) == ERROR_SUCCESS); // Only the first one is kept
-  CHECK (! mpo::IsRestartPending (HKEY_CURRENT_USER, boot, mpo::Values { }) && mpo::IsRestartPending (HKEY_CURRENT_USER, boot, a));
+  const HKEY        cu = HKEY_CURRENT_USER;
+  const mpo::Values none;
+  mpo::Values       kept;
 
-  mpo::Values kept;
-  CHECK (mpo::ReadBaseline (HKEY_CURRENT_USER, boot, kept) && kept == mpo::Values { });
-  CHECK (! mpo::ReadBaseline (HKEY_CURRENT_USER, boot + L"x", kept));
+  CHECK (! mpo::IsRestartPending (cu, boot, 1, a));
+  CHECK (mpo::KeepBaseline (cu, boot, none, 0) != ERROR_SUCCESS && ! mpo::ReadBaseline (cu, boot, 0, kept)); // Id is unknown
+  CHECK (mpo::KeepBaseline (cu, boot, none, 1) == ERROR_SUCCESS);
+  CHECK (! mpo::IsRestartPending (cu, boot, 1, none) && mpo::IsRestartPending (cu, boot, 1, a));
+  CHECK (mpo::KeepBaseline (cu, boot, a, 1) == ERROR_SUCCESS); // Only the first one is kept
+  CHECK (! mpo::IsRestartPending (cu, boot, 1, none) && mpo::IsRestartPending (cu, boot, 1, a));
+  CHECK (mpo::ReadBaseline (cu, boot, 1, kept) && kept == none);
+  CHECK (! mpo::ReadBaseline (cu, boot + L"x", 1, kept) && ! mpo::ReadBaseline (cu, boot, 0, kept));
+
+  // The driver was restarted, which applied the changes
+  CHECK (! mpo::IsRestartPending (cu, boot, 2, a) && ! mpo::ReadBaseline (cu, boot, 2, kept));
+  CHECK (! mpo::IsRestartPending (cu, boot, 0x100000001ull, a)); // All of the id counts
+  CHECK (mpo::KeepBaseline (cu, boot, a, 2) == ERROR_SUCCESS);
+  CHECK (mpo::ReadBaseline (cu, boot, 2, kept) && kept == a && mpo::IsRestartPending (cu, boot, 2, b) && ! mpo::IsRestartPending (cu, boot, 2, a));
+  CHECK (mpo::KeepBaseline (cu, boot, none, 2) == ERROR_SUCCESS && mpo::ReadBaseline (cu, boot, 2, kept) && kept == a);
+
+  // Written by a version that did not keep the id
+  HKEY hOld = nullptr;
+  CHECK (RegOpenKeyExW (cu, boot.c_str (), 0, KEY_SET_VALUE, &hOld) == ERROR_SUCCESS);
+  const uint64_t unknown = 0;
+  CHECK (RegSetValueExW (hOld, mpo::kAdapterId, 0, REG_QWORD, reinterpret_cast <const BYTE*> (&unknown), sizeof (unknown)) == ERROR_SUCCESS);
+  CHECK (! mpo::ReadBaseline (cu, boot, 0, kept));
+  CHECK (RegDeleteValueW (hOld, mpo::kAdapterId) == ERROR_SUCCESS);
+  RegCloseKey (hOld);
+  CHECK (! mpo::ReadBaseline (cu, boot, 2, kept) && ! mpo::ReadBaseline (cu, boot, 0, kept));
+  CHECK (mpo::KeepBaseline (cu, boot, b, 2) == ERROR_SUCCESS && mpo::ReadBaseline (cu, boot, 2, kept) && kept == b);
 
   // A volatile key cannot have children that are not
   HKEY hBoot = nullptr, hChild = nullptr;
@@ -531,6 +556,37 @@ static void TestRegistry (void)
   RegCloseKey (hKey);
   RegDeleteTreeW (HKEY_CURRENT_USER, (root + L"_Boot").c_str ());
   CHECK (RegDeleteTreeW (HKEY_CURRENT_USER, root.c_str ()) == ERROR_SUCCESS);
+}
+
+static void TestAdapter (void)
+{
+  CHECK (adapter::Tail (L"SYSTEM\\X\\{c}\\0006") == L"{c}\\0006" && adapter::Tail (L"{c}\\0006") == L"{c}\\0006");
+  CHECK (adapter::Tail (L"").empty () && adapter::Tail (L"0006").empty () && adapter::Tail (L"\\0006").empty ());
+  CHECK (  adapter::SameKey (L"SYSTEM\\ControlSet001\\Control\\Class\\{C}\\0006", L"SYSTEM\\CurrentControlSet\\Control\\Class\\{c}\\0006"));
+  CHECK (! adapter::SameKey (L"X\\{c}\\0006", L"X\\{c}\\0007") && ! adapter::SameKey (L"X\\{c}\\0006", L"X\\{d}\\0006"));
+  CHECK (! adapter::SameKey (L"", L"") && adapter::IdFromDriverKey (L"X\\{c}\\0006") == 0 && adapter::IdFromDriverKey (L"") == 0);
+
+  const LUID luid = { 0x89ABCDEF, static_cast <LONG> (0x80000001) };
+  CHECK (adapter::Id (luid) == 0x8000000189ABCDEFull);
+
+  // An adapter has the same id through its key
+  for (DWORD i = 0; ; i++)
+  {
+    DISPLAY_DEVICEW dd = { };
+    dd.cb = sizeof (dd);
+    if (! EnumDisplayDevicesW (nullptr, i, &dd, 0)) break;
+    if (! (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) || ! wcsstr (dd.DeviceID, L"VEN_10DE")) continue;
+
+    struct { WCHAR name [32]; adapter::Handle hAdapter; LUID luid; UINT source; } open = { };
+    wcscpy_s (open.name, dd.DeviceName);
+    auto pOpen  = adapter::Gdi <LONG (APIENTRY *)(void*)>       ("D3DKMTOpenAdapterFromGdiDisplayName");
+    auto pClose = adapter::Gdi <LONG (APIENTRY *)(const void*)> ("D3DKMTCloseAdapter");
+    if (! pOpen || ! pClose || pOpen (&open) != 0) continue;
+
+    const std::wstring key = adapter::DriverKey (open.hAdapter);
+    CHECK (! key.empty () && adapter::Id (open.luid) != 0 && adapter::IdFromDriverKey (key) == adapter::Id (open.luid));
+    pClose (&open.hAdapter);
+  }
 }
 
 static bool Says (uint32_t bits, const wchar_t* what)
@@ -557,6 +613,7 @@ int main (void)
   TestJson         ();
   TestDriverFile   ();
   TestRegistry     ();
+  TestAdapter      ();
   TestDescriptions ();
 
   printf ("%d checks, %d failed\n", g_checks, g_failures);

@@ -91,43 +91,63 @@ namespace mpo
     return st;
   }
 
-  // Volatile key with the values that Windows started with, see KeepBaseline
+  // Volatile key with the values that the driver started with, see KeepBaseline
   inline std::wstring BaselinePath (const std::wstring& driverKey)
   {
     return L"SOFTWARE\\NvMpoConfig\\SinceBoot\\" + driverKey.substr (driverKey.rfind (L'\\') + 1);
   }
 
-  // The values from before the first change since Windows started are kept in a volatile key,
-  //   which Windows discards on restart. That tells whether the driver, which only reads the
-  //   values when it loads, is running with what is stored now.
-  inline LSTATUS KeepBaseline (HKEY hRoot, const std::wstring& path, const Values& values)
+  constexpr wchar_t kAdapterId [] = L"AdapterId";
+
+  // True if the values in a volatile key are from before changes that were made while the adapter had this id
+  inline bool IsBaselineOf (HKEY hKey, uint64_t adapterId)
   {
+    uint64_t stored = 0;
+    DWORD    cb     = sizeof (stored);
+    return adapterId != 0 &&
+           RegGetValueW (hKey, nullptr, kAdapterId, RRF_RT_REG_QWORD, nullptr, &stored, &cb) == ERROR_SUCCESS && stored == adapterId;
+  }
+
+  // The values from before the first change since the driver started are kept in a volatile key,
+  //   which Windows discards on restart. That tells whether the driver, which only reads the values
+  //   when it starts, is running with what is stored now. The id of the adapter is kept as well, as
+  //   a new one means that the driver was restarted, and read the values that were stored by then.
+  inline LSTATUS KeepBaseline (HKEY hRoot, const std::wstring& path, const Values& values, uint64_t adapterId)
+  {
+    if (adapterId == 0) return ERROR_NOT_FOUND;
+
     HKEY    hKey = nullptr;
-    DWORD   disp = 0;
     LSTATUS st   = RegCreateKeyExW (hRoot, path.c_str (), 0, nullptr, REG_OPTION_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY,
-                                    nullptr, &hKey, &disp);
+                                    nullptr, &hKey, nullptr);
     if (st != ERROR_SUCCESS) return st;
 
-    if (disp == REG_CREATED_NEW_KEY) st = Write (hKey, values);
+    if (! IsBaselineOf (hKey, adapterId))
+    {
+      // The id comes last, so that it never belongs to other values
+      st = RegDeleteValueW (hKey, kAdapterId);
+      if (st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND) st = Write (hKey, values);
+      if (st == ERROR_SUCCESS)
+        st = RegSetValueExW (hKey, kAdapterId, 0, REG_QWORD, reinterpret_cast <const BYTE*> (&adapterId), sizeof (adapterId));
+    }
     RegCloseKey (hKey);
     return st;
   }
 
-  // False if nothing was changed since Windows started
-  inline bool ReadBaseline (HKEY hRoot, const std::wstring& path, Values& out)
+  // False if nothing was changed since the driver started, or if that is not known
+  inline bool ReadBaseline (HKEY hRoot, const std::wstring& path, uint64_t adapterId, Values& out)
   {
     HKEY hKey = nullptr;
     if (RegOpenKeyExW (hRoot, path.c_str (), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) return false;
 
-    const bool ok = (Read (hKey, out) == ERROR_SUCCESS);
+    const bool ok = IsBaselineOf (hKey, adapterId) && Read (hKey, out) == ERROR_SUCCESS;
     RegCloseKey (hKey);
     return ok;
   }
 
-  inline bool IsRestartPending (HKEY hRoot, const std::wstring& path, const Values& current)
+  inline bool IsRestartPending (HKEY hRoot, const std::wstring& path, uint64_t adapterId, const Values& current)
   {
     Values baseline;
-    return ReadBaseline (hRoot, path, baseline) && baseline != current;
+    return ReadBaseline (hRoot, path, adapterId, baseline) && baseline != current;
   }
 
   // What the driver makes of a combination of values
@@ -135,7 +155,7 @@ namespace mpo
   {
     switch (v.control.value_or (Control_Default))
     {
-      case Control_Default:    return L"Driver default. MPO is on. Only Blackwell (RTX 50) and newer offer it on several displays at once.";
+      case Control_Default:    return L"Driver default. MPO is on. Only some newer cards offer it on several displays at once, depending on the driver.";
       case Control_Off:        return L"MPO is off in the driver.";
       case Control_FixedSplit: return L"MPO is on for several displays. Each display gets its own planes.";
       case Control_Custom:     break;

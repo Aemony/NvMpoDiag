@@ -11,8 +11,9 @@ Builds are published under [Releases](https://github.com/Aemony/NvMpoDiag/releas
 
 ## NvMpoConfig
 
-Pick a graphics card and a preset or mode, then Apply and **restart Windows**. Remove all values returns
-to the driver's defaults. The values are stored in the graphics card's driver key below
+Pick a graphics card and a preset or mode, then Apply and **restart Windows**, or the
+display driver. Remove all values returns to the driver's defaults. The values are stored in the
+graphics card's driver key below
 `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`.
 
 | Value | Meaning |
@@ -27,7 +28,8 @@ remove the values there.
 
 ## NvMpoDiag
 
-Run `NvMpoDiag.exe`. The driver only answers elevated processes. It prints for each display:
+Run `NvMpoDiag.exe`. The driver only answers elevated processes. It prints the driver version, the
+Windows build, and for each display:
 
 - the number of planes offered
 - why MPO is refused, where the driver exports a reason
@@ -37,7 +39,7 @@ Run `NvMpoDiag.exe`. The driver only answers elevated processes. It prints for e
 For each graphics card, it prints the hardware scanout planes, and how many of them are assigned
 to displays for MPO. The driver only assigns planes with a scaler to displays with MPO, including
 for their desktop, but does not report how many have one. The registry values that NvMpoConfig
-changes are printed as well. If it changed them since Windows was started, the values from before
+changes are printed as well. If it changed them since the driver was started, the values from before
 that are printed too, as those are likely in effect.
 
 | Option | Effect |

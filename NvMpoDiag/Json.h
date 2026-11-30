@@ -25,6 +25,7 @@ struct Run
 {
   std::string          version;                  // Of this application
   std::string          driver;
+  std::string          windows;                  // Build number
   bool                 verified = false;
   std::string          error;                    // Set if no display could be asked about
   std::vector <Gpu>    gpus;
@@ -77,6 +78,7 @@ inline std::string ToJson (const Run& run)
   Append (s, "{\n  \"format\": %d,\n", kJsonFormat);
   s += "  \"version\": "  + JsonString (run.version) + ",\n";
   s += "  \"driver\": "   + (run.driver.empty () ? std::string ("null") : JsonString (run.driver)) + ",\n";
+  s += "  \"windows\": "  + (run.windows.empty () ? std::string ("null") : JsonString (run.windows)) + ",\n";
   s += std::string ("  \"verified\": ") + (run.verified ? "true" : "false") + ",\n";
   s += "  \"error\": "    + JsonError (run.error) + ",\n";
   s += "  \"gpus\": [";

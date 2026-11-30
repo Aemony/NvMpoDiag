@@ -43,6 +43,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="NvMpoDiag.cpp" />
+    <ClInclude Include="..\Common\Adapter.h" />
     <ClInclude Include="DriverFile.h" />
     <ClInclude Include="Gpu.h" />
     <ClInclude Include="Json.h" />

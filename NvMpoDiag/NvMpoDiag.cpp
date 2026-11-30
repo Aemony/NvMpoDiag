@@ -6,6 +6,7 @@
 //
 // The kernel requires the calling process to be an elevated administrator.
 
+#include "../Common/Adapter.h"
 #include "DriverFile.h"
 #include "Json.h"
 #include "Report.h"
@@ -47,21 +48,6 @@ struct KMT_ESCAPE {
   KMT_HANDLE hContext;
 };
 
-struct KMT_QUERYADAPTERINFO {
-  KMT_HANDLE hAdapter;
-  UINT       Type;                  // 41 = KMTQAITYPE_PHYSICALADAPTERPNPKEY
-  VOID*      pPrivateDriverData;
-  UINT       PrivateDriverDataSize;
-};
-
-struct KMT_QUERY_PNP_KEY {
-  UINT   PhysicalAdapterIndex;
-  UINT   PnPKeyType;                // 2 = D3DKMT_PNP_KEY_SOFTWARE
-  WCHAR* pDest;
-  UINT*  pCchDest;
-};
-
-typedef LONG (APIENTRY *KMTQueryAdapter_pfn)(const KMT_QUERYADAPTERINFO*);
 typedef LONG (APIENTRY *KMTOpenAdapter_pfn)(KMT_OPENADAPTERFROMGDIDISPLAYNAME*);
 typedef LONG (APIENTRY *KMTCloseAdapter_pfn)(const KMT_CLOSEADAPTER*);
 typedef LONG (APIENTRY *KMTEscape_pfn)(const KMT_ESCAPE*);
@@ -140,6 +126,24 @@ static bool IsElevated (void)
   const bool ok = GetTokenInformation (hToken, TokenElevation, &e, sizeof (e), &cb) && e.TokenIsElevated;
   CloseHandle (hToken);
   return ok;
+}
+
+// Build and update, e.g. 26200.1234. Empty if unknown.
+static std::string WindowsBuild (void)
+{
+  typedef LONG (WINAPI *RtlGetVersion_pfn)(OSVERSIONINFOW*);
+
+  std::string    out;
+  OSVERSIONINFOW ver  = { sizeof (ver) };
+  HMODULE        hNt  = GetModuleHandleW (L"ntdll.dll");
+  auto           pGet = hNt ? reinterpret_cast <RtlGetVersion_pfn> (GetProcAddress (hNt, "RtlGetVersion")) : nullptr;
+  if (! pGet || pGet (&ver) != 0) return out;
+  Append (out, "%lu", ver.dwBuildNumber);
+
+  DWORD ubr = 0, cb = sizeof (ubr);
+  if (RegGetValueW (HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"UBR", RRF_RT_REG_DWORD, nullptr, &ubr, &cb) == ERROR_SUCCESS)
+    Append (out, ".%lu", ubr);
+  return out;
 }
 
 struct Display { std::wstring gdi, monitor, gpu; };
@@ -284,28 +288,18 @@ static bool LoadFile (const Options& o, Run& run)
 }
 
 // The MPO values in the driver key of an adapter
-static void ReadRegistry (KMTQueryAdapter_pfn pQuery, KMT_HANDLE hAdapter, Gpu& out)
+static void ReadRegistry (adapter::Handle hAdapter, uint64_t adapterId, Gpu& out)
 {
   out.hasRegistry = true;
-  if (! pQuery) return;
 
-  WCHAR                path [512] = { };
-  UINT                 cch        = ARRAYSIZE (path) - 1;
-  KMT_QUERY_PNP_KEY    key        = { 0, 2, path, &cch };
-  KMT_QUERYADAPTERINFO query      = { hAdapter, 41, &key, sizeof (key) };
-  if (pQuery (&query) != 0) return;
-
-  constexpr wchar_t kRoot [] = L"\\REGISTRY\\MACHINE\\";
-  constexpr size_t  nRoot    = ARRAYSIZE (kRoot) - 1;
-  if (_wcsnicmp (path, kRoot, nRoot) != 0) return;
-
-  HKEY hKey = nullptr;
-  if (RegOpenKeyExW (HKEY_LOCAL_MACHINE, path + nRoot, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) return;
+  const std::wstring path = adapter::DriverKey (hAdapter);
+  HKEY               hKey = nullptr;
+  if (path.empty () || RegOpenKeyExW (HKEY_LOCAL_MACHINE, path.c_str (), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) return;
   out.registryRead = (mpo::Read (hKey, out.registry) == ERROR_SUCCESS);
   RegCloseKey (hKey);
 
   if (out.registryRead)
-    out.restartPending = mpo::ReadBaseline (HKEY_LOCAL_MACHINE, mpo::BaselinePath (path), out.inEffect) && out.inEffect != out.registry;
+    out.restartPending = mpo::ReadBaseline (HKEY_LOCAL_MACHINE, mpo::BaselinePath (path), adapterId, out.inEffect) && out.inEffect != out.registry;
 }
 
 // Returns true if all displays were answered for
@@ -316,7 +310,9 @@ static bool AskDriver (const Options& o, Run& run)
   const uint32_t ver = NvDriverVersion ();
   run.verified       = (ver == NV_VERIFIED_DRIVER);
   Append (run.driver, "%u.%02u", ver / 100, ver % 100);
-  Say (o, "NvMpoDiag " NVMPO_VERSION_STRING "\nNVIDIA driver " + run.driver + "\n");
+  run.windows = WindowsBuild ();
+  Say (o, "NvMpoDiag " NVMPO_VERSION_STRING "\nNVIDIA driver " + run.driver + "\n" +
+          (run.windows.empty () ? "" : "Windows build " + run.windows + "\n"));
 
   // Nothing is sent to a driver whose file does not show that it has the command
   std::string why;
@@ -342,7 +338,6 @@ static bool AskDriver (const Options& o, Run& run)
   auto pOpen  = reinterpret_cast <KMTOpenAdapter_pfn>  (GetProcAddress (hGdi, "D3DKMTOpenAdapterFromGdiDisplayName"));
   auto pClose = reinterpret_cast <KMTCloseAdapter_pfn> (GetProcAddress (hGdi, "D3DKMTCloseAdapter"));
   auto pEsc   = reinterpret_cast <KMTEscape_pfn>       (GetProcAddress (hGdi, "D3DKMTEscape"));
-  auto pQuery = reinterpret_cast <KMTQueryAdapter_pfn> (GetProcAddress (hGdi, "D3DKMTQueryAdapterInfo")); // Optional
   if (! pOpen || ! pClose || ! pEsc) { run.error = "D3DKMT is unavailable."; return false; }
 
   bool               allOk = true;
@@ -386,7 +381,7 @@ static bool AskDriver (const Options& o, Run& run)
         adapters.push_back (open.AdapterLuid);
         run.gpus.emplace_back ();
         run.gpus.back ().name = Utf8 (disp.gpu);
-        ReadRegistry (pQuery, open.hAdapter, run.gpus.back ());
+        ReadRegistry (open.hAdapter, adapter::Id (open.AdapterLuid), run.gpus.back ());
       }
       res.gpu = static_cast <int> (gpu);
       if (o.verbose || o.dry) Append (text, "  VidPn source %u, target 0x%08X\n", res.source, res.target);

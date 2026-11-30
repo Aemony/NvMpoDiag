@@ -25,7 +25,7 @@ struct Gpu
 
   bool        hasRegistry    = false; // The registry was looked at
   bool        registryRead   = false; // ... and could be read
-  bool        restartPending = false; // It was changed by NvMpoConfig since Windows started
+  bool        restartPending = false; // It was changed by NvMpoConfig since the driver started
   mpo::Values registry;           // As stored now
   mpo::Values inEffect;           // From before the changes, if a restart is pending
 
@@ -63,7 +63,7 @@ inline std::string RegistryText (const Gpu& g)
   std::string s;
   if (! g.hasRegistry) return s;
 
-  Append (s, "\n  Registry values%s\n", g.restartPending ? " (changed, and Windows has not been restarted)" : "");
+  Append (s, "\n  Registry values%s\n", g.restartPending ? " (changed, and the driver has not been restarted since)" : "");
   if (! g.registryRead) { Append (s, "    Could not be read\n"); return s; }
 
   auto Hex = [](const std::optional <uint32_t>& v)

@@ -46,6 +46,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="NvMpoConfig.cpp" />
+    <ClInclude Include="..\Common\Adapter.h" />
     <ClInclude Include="MpoRegistry.h" />
     <ClInclude Include="resource.h" />
     <ResourceCompile Include="NvMpoConfig.rc" />
