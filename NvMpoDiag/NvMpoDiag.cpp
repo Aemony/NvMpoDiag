@@ -75,6 +75,10 @@ static_assert (sizeof (NV_MPO_DIAG_REQUEST) == 0x3C, "Unexpected packing");
 
 struct Reason { uint32_t bit; const char* text; };
 
+// Seen when a display advertises modes that need several outputs of the GPU, even while
+//   the mode in use only needs one. Limiting what the display advertises resolved it.
+constexpr uint32_t kReasonGroup = 0x080;
+
 // The text is an interpretation of the code setting each bit, not NVIDIA's names.
 static const Reason kReasons [] = {
   { 0x001, "Driver-internal request (code 0x00)" },
@@ -83,7 +87,7 @@ static const Reason kReasons [] = {
   { 0x008, "Driver-internal request (code 0x03)" },
   { 0x020, "Two special display lists are both in use, purpose unknown (code 0x04)" },
   { 0x040, "Output mode check: color format, bit depth or timing (code 0x10)" },
-  { 0x080, "The GPU drives the display as a group of outputs (code 0x11)" },
+  { kReasonGroup, "The GPU treats the display as a group of outputs (code 0x11)" },
   { 0x100, "Unidentified (code 0x12)" },
   { 0x200, "Desktop or output color depth above the allowed limit (code 0x13)" },
   { 0x400, "Hardware-specific restriction (code 0x14)" },
@@ -321,9 +325,12 @@ static void PrintSummary (const Report& r)
     return;
   }
 
-  if (r.outputs > 1)
-    printf ("  MPO is unavailable: the GPU uses %u outputs for this one display\n"
-            "    A lower refresh rate, or turning off the display's overclock mode, may help.\n", r.outputs);
+  if (r.reasons & kReasonGroup)
+    printf ("  MPO is unavailable: the GPU treats this display as a group of outputs (%u in use)\n"
+            "    It likely advertises a mode, such as a high refresh rate, that needs several outputs.\n"
+            "    A lower refresh rate may not be enough. Turning off the display's overclock mode may help.\n", r.outputs);
+  else if (r.outputs > 1)
+    printf ("  MPO is unavailable: the GPU uses %u outputs for this one display\n", r.outputs);
   else if (r.reasons != 0)
     printf ("  MPO is unavailable:\n");
   else
