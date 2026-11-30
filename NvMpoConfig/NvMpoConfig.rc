@@ -38,3 +38,7 @@ BEGIN
   DEFPUSHBUTTON   "&Apply", IDC_APPLY, 170, 253, 54, 14
   PUSHBUTTON      "Close", IDCANCEL, 228, 253, 54, 14
 END
+
+#define APP_NAME        "NvMpoConfig"
+#define APP_DESCRIPTION "NVIDIA MPO Configuration"
+#include "../Common/VersionInfo.rc2"

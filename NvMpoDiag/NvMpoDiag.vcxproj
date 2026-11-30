@@ -44,6 +44,9 @@
   <ItemGroup>
     <ClCompile Include="NvMpoDiag.cpp" />
     <ClInclude Include="DriverFile.h" />
+    <ClInclude Include="Json.h" />
+    <ClInclude Include="Report.h" />
+    <ResourceCompile Include="NvMpoDiag.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

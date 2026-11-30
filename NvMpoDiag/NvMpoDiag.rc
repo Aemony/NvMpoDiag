@@ -1,0 +1,5 @@
+#include <windows.h>
+
+#define APP_NAME        "NvMpoDiag"
+#define APP_DESCRIPTION "NVIDIA MPO Diagnostics"
+#include "../Common/VersionInfo.rc2"

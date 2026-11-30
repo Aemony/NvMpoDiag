@@ -43,7 +43,7 @@ jobs:
 
           if ($version) {
             $version = $version -replace '^v', ''
-            if ($version -notmatch '\A\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?\z') { throw 'The version must look like 1.0.0 or 1.0.0-beta.1.' }
+            if ($version -notmatch '\A\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z.]+)?\z') { throw 'The version must look like 1.0.0 or 1.0.0-beta.1.' }
             if ($env:GITHUB_REF_TYPE -ne 'tag' -and $env:GITHUB_REF -ne 'refs/heads/main') { throw 'Releases can only be made from main or a tag.' }
             Write-Host "Releasing $version"
           }
@@ -51,7 +51,13 @@ jobs:
 
       - name: Build
         shell: cmd
+        env:
+          NVMPO_VERSION: ${{ steps.version.outputs.version }}
         run: call build.bat
+
+      - name: Test
+        shell: cmd
+        run: bin\NvMpoTests.exe
 
       - name: Package
         shell: pwsh

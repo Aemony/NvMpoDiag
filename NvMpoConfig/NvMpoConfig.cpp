@@ -2,6 +2,7 @@
 
 #include "MpoRegistry.h"
 #include "resource.h"
+#include "Version.h"
 
 #include <initguid.h>
 #include <devguid.h>
@@ -265,6 +266,8 @@ static INT_PTR CALLBACK DlgProc (HWND hDlg, UINT msg, WPARAM wParam, LPARAM)
   {
     case WM_INITDIALOG:
     {
+      SetWindowTextW (hDlg, (std::wstring (kTitle) + L" " + _CRT_WIDE (NVMPO_VERSION_STRING)).c_str ());
+
       g_gpus    = FindGpus ();
       HWND hGpu = GetDlgItem (hDlg, IDC_GPU);
 

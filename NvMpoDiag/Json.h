@@ -1,0 +1,124 @@
+// JSON output.
+//
+// "format" is raised when something is removed or changes meaning. Additions do not raise it.
+
+#pragma once
+
+#include "Report.h"
+
+constexpr int kJsonFormat = 1;
+
+// A display, and what came of asking the driver about it
+struct Result
+{
+  std::string name, monitor, device;             // UTF-8
+  uint32_t    width = 0, height = 0, refresh = 0; // As reported by Windows
+  uint32_t    source = 0, target = 0;
+  std::string error;                             // Empty if there is a report
+  bool        hasReport = false;
+  Report      report;
+};
+
+struct Run
+{
+  std::string          version;                  // Of this application
+  std::string          driver;
+  bool                 verified = false;
+  std::string          error;                    // Set if no display could be asked about
+  std::vector <Result> displays;
+};
+
+inline std::string JsonString (const std::string& in)
+{
+  std::string out = "\"";
+  for (size_t i = 0; i < in.size (); )
+  {
+    const unsigned char c = static_cast <unsigned char> (in [i]);
+
+    if (c == '"' || c == '\\') { out += '\\'; out += static_cast <char> (c); i++; continue; }
+    if (c < 0x20 || c == 0x7F) { Append (out, "\\u%04x", c);                 i++; continue; }
+    if (c < 0x80)              { out += static_cast <char> (c);              i++; continue; }
+
+    // Copy valid UTF-8 and replace everything else, so that the output always is valid
+    size_t   n  = (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+    bool     ok = (n != 0 && n <= in.size () - i);
+    uint32_t cp = (n == 2) ? (c & 0x1F) : (n == 3) ? (c & 0x0F) : (c & 0x07);
+    for (size_t k = 1; ok && k < n; k++)
+    {
+      const unsigned char d = static_cast <unsigned char> (in [i + k]);
+      ok = ((d & 0xC0) == 0x80);
+      cp = (cp << 6) | (d & 0x3F);
+    }
+    ok = ok && ! (n == 3 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) && ! (n == 4 && (cp < 0x10000 || cp > 0x10FFFF));
+
+    if (ok) { out.append (in, i, n); i += n; }
+    else    { out += "\\ufffd";      i += 1; }
+  }
+  return out + "\"";
+}
+
+inline void JsonRect (std::string& s, const int32_t* q)
+{
+  Append (s, "{ \"left\": %d, \"top\": %d, \"right\": %d, \"bottom\": %d }", q [0], q [1], q [2], q [3]);
+}
+
+inline std::string JsonError (const std::string& error)
+{
+  return error.empty () ? "null" : JsonString (error);
+}
+
+inline std::string ToJson (const Run& run)
+{
+  std::string s;
+
+  Append (s, "{\n  \"format\": %d,\n", kJsonFormat);
+  s += "  \"version\": "  + JsonString (run.version) + ",\n";
+  s += "  \"driver\": "   + (run.driver.empty () ? std::string ("null") : JsonString (run.driver)) + ",\n";
+  s += std::string ("  \"verified\": ") + (run.verified ? "true" : "false") + ",\n";
+  s += "  \"error\": "    + JsonError (run.error) + ",\n";
+  s += "  \"displays\": [";
+
+  for (size_t i = 0; i < run.displays.size (); i++)
+  {
+    const Result& d = run.displays [i];
+
+    s += (i ? ",\n    {\n" : "\n    {\n");
+    s += "      \"name\": "    + JsonString (d.name)    + ",\n";
+    s += "      \"monitor\": " + JsonString (d.monitor) + ",\n";
+    s += "      \"device\": "  + JsonString (d.device)  + ",\n";
+    Append (s, "      \"source\": %u,\n      \"target\": %u,\n", d.source, d.target);
+    Append (s, "      \"mode\": { \"width\": %u, \"height\": %u, \"refresh\": %u },\n", d.width, d.height, d.refresh);
+    s += "      \"error\": " + JsonError (d.error) + ",\n";
+
+    if (! d.hasReport) { s += "      \"mpo\": null\n    }"; continue; }
+
+    const Report& r = d.report;
+    s += std::string ("      \"mpo\": {\n        \"available\": ") + (r.planes > 1 ? "true" : "false") + ",\n";
+    Append (s, "        \"planesOffered\": %u,\n        \"planesHardware\": %u,\n        \"planesInUse\": %u,\n", r.planes, r.hwPlanes, r.visible);
+    Append (s, "        \"outputs\": %u,\n        \"refusalBits\": %u,\n        \"refusals\": [", r.outputs, r.reasons);
+
+    bool first = true;
+    for (const auto& reason : kReasons)
+    {
+      if (! (r.reasons & reason.bit)) continue;
+      Append (s, "%s{ \"code\": %u, \"text\": ", first ? " " : ", ", reason.code);
+      s += JsonString (reason.text) + " }";
+      first = false;
+    }
+    s += first ? "],\n        \"planes\": [" : " ],\n        \"planes\": [";
+
+    for (size_t k = 0; k < r.flip.size (); k++)
+    {
+      const Plane& p = r.flip [k];
+      Append (s, "%s          { \"slot\": %u, \"id\": %d, \"empty\": %s, \"source\": ", k ? ",\n" : "\n", p.slot, p.v [0], p.empty ? "true" : "false");
+      JsonRect (s, &p.v [1]);
+      s += ", \"destination\": ";
+      JsonRect (s, &p.v [5]);
+      s += " }";
+    }
+    s += r.flip.empty () ? "]\n      }\n    }" : "\n        ]\n      }\n    }";
+  }
+
+  s += run.displays.empty () ? "]\n}\n" : "\n  ]\n}\n";
+  return s;
+}

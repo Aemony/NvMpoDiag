@@ -7,7 +7,7 @@ administrator rights.
 - **NvMpoConfig** changes the registry values that control MPO in the driver.
 
 Builds are published under [Releases](https://github.com/Aemony/NvMpoDiag/releases).
-`build.bat`, or `NvMpoDiag.sln`, builds both into `bin\`. It needs Visual Studio with the C++ tools.
+`build.bat`, or `NvMpoDiag.sln`, builds both, and their tests, into `bin\`. It needs Visual Studio with the C++ tools.
 
 ## NvMpoConfig
 
@@ -37,6 +37,8 @@ Run `NvMpoDiag.exe`. The driver only answers elevated processes. It prints for e
 | Option | Effect |
 |---|---|
 | `--verbose` | Also print the individual fields |
+| `--json` | Print JSON instead of text |
+| `--output <file>` | Write the JSON to a new file instead, for callers that cannot read the output of an elevated process |
 | `--dump <prefix>` | Save the raw answers as `<prefix>_<monitor>_<display>.bin` |
 | `--load <file>` | Print an answer saved by `--dump`, without contacting the driver |
 | `--dry-run` | Resolve the displays but send nothing to the driver |

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- Generates Version.h from the NVMPO_VERSION environment variable or property, e.g. 1.0.0 or 1.0.0-beta.1 -->
+  <PropertyGroup>
+    <NvMpoVersion>$(NVMPO_VERSION)</NvMpoVersion>
+    <NvMpoVersion Condition="'$(NvMpoVersion)' == ''">0.0.0-dev</NvMpoVersion>
+    <NvMpoVersionNumber>$([System.Text.RegularExpressions.Regex]::Replace('$(NvMpoVersion)', '-.*$', ''))</NvMpoVersionNumber>
+    <NvMpoVersionDir>$(IntDir)generated\</NvMpoVersionDir>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(NvMpoVersionDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(NvMpoVersionDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+
+  <Target Name="NvMpoGenerateVersion" BeforeTargets="ClCompile;ResourceCompile">
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(NvMpoVersion)', '^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z.]+)?$'))"
+           Text="NVMPO_VERSION must look like 1.0.0 or 1.0.0-beta.1." />
+    <ItemGroup>
+      <NvMpoVersionLine Include="#pragma once" />
+      <NvMpoVersionLine Include="#define NVMPO_VERSION_STRING &quot;$(NvMpoVersion)&quot;" />
+      <NvMpoVersionLine Include="#define NVMPO_VERSION_NUMBER $(NvMpoVersionNumber.Replace('.', ',')),0" />
+    </ItemGroup>
+    <MakeDir Directories="$(NvMpoVersionDir)" />
+    <WriteLinesToFile File="$(NvMpoVersionDir)Version.h" Lines="@(NvMpoVersionLine)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+</Project>

@@ -4,6 +4,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "NvMpoDiag", "NvMpoDiag\NvMp
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "NvMpoConfig", "NvMpoConfig\NvMpoConfig.vcxproj", "{B1D7A4E2-7F3D-4B7E-8A42-5F1E6E0D2C22}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "NvMpoTests", "NvMpoTests\NvMpoTests.vcxproj", "{D4C0A6B1-91E8-4C1D-B8E6-2F7A3A9E3D33}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -18,5 +20,9 @@ Global
 		{B1D7A4E2-7F3D-4B7E-8A42-5F1E6E0D2C22}.Debug|x64.Build.0 = Debug|x64
 		{B1D7A4E2-7F3D-4B7E-8A42-5F1E6E0D2C22}.Release|x64.ActiveCfg = Release|x64
 		{B1D7A4E2-7F3D-4B7E-8A42-5F1E6E0D2C22}.Release|x64.Build.0 = Release|x64
+		{D4C0A6B1-91E8-4C1D-B8E6-2F7A3A9E3D33}.Debug|x64.ActiveCfg = Debug|x64
+		{D4C0A6B1-91E8-4C1D-B8E6-2F7A3A9E3D33}.Debug|x64.Build.0 = Debug|x64
+		{D4C0A6B1-91E8-4C1D-B8E6-2F7A3A9E3D33}.Release|x64.ActiveCfg = Release|x64
+		{D4C0A6B1-91E8-4C1D-B8E6-2F7A3A9E3D33}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 EndGlobal

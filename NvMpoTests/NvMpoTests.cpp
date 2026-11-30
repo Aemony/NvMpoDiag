@@ -1,0 +1,427 @@
+// Tests of what can be tested without an NVIDIA driver. Registry tests use a key below HKCU that is removed again.
+
+#include "../NvMpoConfig/MpoRegistry.h"
+#include "../NvMpoDiag/DriverFile.h"
+#include "../NvMpoDiag/Json.h"
+#include "../NvMpoDiag/Report.h"
+
+#pragma comment (lib, "advapi32.lib")
+
+static int g_checks = 0, g_failures = 0;
+
+#define CHECK(expr) do { g_checks++; if (! (expr)) { g_failures++; printf ("FAILED %s(%d): %s\n", __FUNCTION__, __LINE__, #expr); } } while (0)
+
+template <typename T> static void Put (std::vector <uint8_t>& b, size_t off, T v) { memcpy (b.data () + off, &v, sizeof (v)); }
+
+static bool Has (const std::string& s, const char* what) { return s.find (what) != std::string::npos; }
+
+// ---------------------------------------------------------------------------
+// Answers
+// ---------------------------------------------------------------------------
+static void PutPlane (Buffer& b, uint32_t slot, int32_t id, int32_t l, int32_t t, int32_t r, int32_t bt)
+{
+  const size_t o = 0xA74F + slot * 0x34ull;
+  Put (b, o, id);
+  for (int k = 0; k < 3; k++) {
+    Put (b, o +  4 + k * 16, l); Put (b, o +  8 + k * 16, t);
+    Put (b, o + 12 + k * 16, r); Put (b, o + 16 + k * 16, bt);
+  }
+}
+
+// A display with 3 of 8 planes offered, showing the desktop, a window and an empty plane
+static Buffer GoodAnswer (void)
+{
+  Buffer b = MakeRequest (0x1100);
+  Put <int32_t>  (b, 0x2C, 1);
+  Put <uint32_t> (b, 0x3C, 1);
+  Put <uint32_t> (b, 0x40, 8);
+  Put <uint32_t> (b, 0x44, 3);
+  Put <uint32_t> (b, 0x616, 1);
+  Put <uint32_t> (b, 0x61A + 0x258, 0x1100);
+  Put <uint32_t> (b, 0xA74B, 3);
+  PutPlane (b, 0, 0, 0, 0, 3840, 2160);
+  PutPlane (b, 1, 1, 96, 190, 1637, 1139);
+  Put <int32_t> (b, 0xA74F + 2 * 0x34, 2);
+  return b;
+}
+
+static const Expected kWin = { 1, 0x1100 };
+
+template <typename T> static const char* Altered (size_t off, T v)
+{
+  Buffer b = GoodAnswer ();
+  Put (b, off, v);
+  return Distrust (b, Parse (b), &kWin);
+}
+
+static void TestAnswers (void)
+{
+  const Buffer b = GoodAnswer ();
+  const Report r = Parse (b);
+
+  CHECK (b.size () == 0xAAAF && IsSavedAnswer (b));
+  CHECK (Distrust (b, r, &kWin) == nullptr && Distrust (b, r, nullptr) == nullptr);
+  CHECK (r.planes == 3 && r.hwPlanes == 8 && r.outputs == 1 && r.reasons == 0 && r.flipPlanes == 3);
+  CHECK (r.flip.size () == 3 && r.visible == 2 && r.flip [2].empty);
+
+  const Expected otherSource = { 0, 0x1100 }, otherTarget = { 1, 0x1101 };
+  CHECK (Distrust (b, r, &otherSource) && Distrust (b, r, &otherTarget));
+
+  CHECK (Altered <uint32_t> (0x00, 1));
+  CHECK (Altered <uint32_t> (0x10, 0x06000012));
+  CHECK (Altered <uint32_t> (0x30, 6));
+  CHECK (Altered <uint32_t> (0x34, 0));
+  CHECK (Altered <uint32_t> (0x38, 5));
+  CHECK (Altered <uint32_t> (0x3C, 99));
+  CHECK (Altered <uint32_t> (0x40, 0)  && Altered <uint32_t> (0x40, 33));
+  CHECK (Altered <uint32_t> (0x44, 0)  && Altered <uint32_t> (0x44, 9));
+  CHECK (Altered <uint32_t> (0x4E, 0x10) && Altered <uint32_t> (0x4E, 0x1000) && Altered <uint32_t> (0x4E, 0x80000000));
+  CHECK (! Altered <uint32_t> (0x4E, 0xFEF));
+  CHECK (Altered <uint32_t> (0x616, 0) && Altered <uint32_t> (0x616, 65) && Altered <uint32_t> (0x616, 0xFFFFFFFF));
+  CHECK (Altered <uint32_t> (0x61A + 0x258, 0x1200));
+  CHECK (Altered <uint32_t> (0xA74B, 17));
+  CHECK (Altered <int32_t>  (0xA74F, -1) && Altered <int32_t> (0xA74F, 16));
+  CHECK (Altered <int32_t>  (0xA753, 70000) && Altered <int32_t> (0xA753, 5000) && Altered <int32_t> (0xA757, 3000));
+
+  Buffer small (100, 0);
+  CHECK (! IsSavedAnswer (small) && Distrust (small, Parse (small), nullptr));
+  CHECK (At <uint32_t> (small, 98) == 0 && At <uint32_t> (small, static_cast <size_t> (-2)) == 0);
+  CHECK (! IsSavedAnswer (MakeRequest (1)));
+}
+
+static std::string SummaryOf (uint32_t planes, uint32_t reasons, uint32_t outputs)
+{
+  Buffer b = GoodAnswer ();
+  Put (b, 0x44, planes); Put (b, 0x4E, reasons); Put (b, 0x616, outputs);
+  return Summary (Parse (b));
+}
+
+static void TestText (void)
+{
+  std::string s = SummaryOf (3, 0, 1);
+  CHECK (Has (s, "MPO is available: 3 planes offered (the GPU has 8), 2 in use"));
+  CHECK (Has (s, "Plane 1: 1541 x 949 shown at (96, 190) as 1541 x 949") && ! Has (s, "Plane 2"));
+
+  for (uint32_t outputs : { 1u, 2u }) {
+    s = SummaryOf (1, 0x80, outputs);
+    CHECK (Has (s, "group of outputs") && Has (s, "code 0x11") && Has (s, outputs == 1 ? "(1 in use)" : "(2 in use)"));
+  }
+  s = SummaryOf (1, 0x240, 1);
+  CHECK (Has (s, "code 0x10") && Has (s, "code 0x13") && ! Has (s, "code 0x11"));
+  CHECK (Has (SummaryOf (1, 0, 2), "uses 2 outputs"));
+  CHECK (Has (SummaryOf (1, 0, 1), "did not give a reason"));
+
+  const Buffer b = GoodAnswer ();
+  s = Details (Parse (b), b);
+  CHECK (Has (s, "3, 2 with content") && Has (s, "id 2, empty") && Has (s, "id 0x00001100"));
+}
+
+// ---------------------------------------------------------------------------
+// JSON, checked by a small validator
+// ---------------------------------------------------------------------------
+struct Validator
+{
+  const std::string& s;
+  size_t             i = 0;
+
+  void Space (void) { while (i < s.size () && strchr (" \t\r\n", s [i])) i++; }
+  bool Eat (char c) { Space (); if (i < s.size () && s [i] == c) { i++; return true; } return false; }
+
+  bool String (void)
+  {
+    if (! Eat ('"')) return false;
+    for (; i < s.size (); i++)
+    {
+      const unsigned char c = static_cast <unsigned char> (s [i]);
+      if (c == '"') { i++; return true; }
+      if (c < 0x20) return false;
+      if (c != '\\') continue;
+      if (++i >= s.size ()) return false;
+      if (s [i] == 'u') { for (int k = 0; k < 4; k++) if (++i >= s.size () || ! isxdigit (static_cast <unsigned char> (s [i]))) return false; }
+      else if (! strchr ("\"\\/bfnrt", s [i])) return false;
+    }
+    return false;
+  }
+
+  bool Value (void)
+  {
+    Space ();
+    if (i >= s.size ()) return false;
+    if (s [i] == '"') return String ();
+    if (s [i] == '{' || s [i] == '[')
+    {
+      const bool object = (s [i++] == '{');
+      const char close  = object ? '}' : ']';
+      if (Eat (close)) return true;
+      do { if (object && (! (Space (), String ()) || ! Eat (':'))) return false; if (! Value ()) return false; } while (Eat (','));
+      return Eat (close);
+    }
+    for (const char* w : { "true", "false", "null" })
+      if (s.compare (i, strlen (w), w) == 0) { i += strlen (w); return true; }
+    const size_t start = i;
+    if (s [i] == '-') i++;
+    while (i < s.size () && isdigit (static_cast <unsigned char> (s [i]))) i++;
+    return i > start && isdigit (static_cast <unsigned char> (s [i - 1]));
+  }
+
+  bool All (void) { const bool ok = Value (); Space (); return ok && i == s.size (); }
+};
+
+static bool Valid (const std::string& s) { return Validator { s }.All (); }
+
+static void TestJson (void)
+{
+  CHECK (Valid ("{\"a\": [1, -2, {\"b\": null}], \"c\": true}") && ! Valid ("{\"a\": }") && ! Valid ("[1,]") && ! Valid ("{} x") && ! Valid ("\"\n\""));
+
+  CHECK (JsonString ("a\"b\\c") == "\"a\\\"b\\\\c\"");
+  CHECK (JsonString ("\n\x01") == "\"\\u000a\\u0001\"");
+  CHECK (JsonString ("\xC3\xA4\xE2\x82\xAC\xF0\x9F\x98\x80") == "\"\xC3\xA4\xE2\x82\xAC\xF0\x9F\x98\x80\"");
+  CHECK (JsonString ("\xFF") == "\"\\ufffd\"" && JsonString ("\xC3") == "\"\\ufffd\"" && Has (JsonString ("\xED\xA0\x80"), "\\ufffd"));
+
+  Run run;
+  run.version = "1.2.3";
+  CHECK (Valid (ToJson (run)));
+  CHECK (Has (ToJson (run), "\"format\": 1") && Has (ToJson (run), "\"driver\": null") && Has (ToJson (run), "\"displays\": []"));
+
+  run.error = "Not \"supported\"";
+  CHECK (Valid (ToJson (run)) && Has (ToJson (run), "\"error\": \"Not \\\"supported\\\"\""));
+
+  run.error.clear ();
+  run.driver   = "621.35";
+  run.verified = true;
+
+  Result ok, bad;
+  ok.name      = "Display \"1\"";
+  ok.device    = "\\\\.\\DISPLAY1";
+  ok.report    = Parse (GoodAnswer ());
+  ok.hasReport = true;
+  bad.error    = "Rejected.";
+  run.displays = { ok, bad };
+
+  std::string s = ToJson (run);
+  CHECK (Valid (s) && Has (s, "\"available\": true") && Has (s, "\"planesInUse\": 2") && Has (s, "\"mpo\": null") && Has (s, "\"refusals\": []"));
+  CHECK (Has (s, "\\\\\\\\.\\\\DISPLAY1") && Has (s, "\"empty\": true"));
+
+  run.displays [0].report.planes  = 1;
+  run.displays [0].report.reasons = 0x280;
+  run.displays [0].report.flip.clear ();
+  s = ToJson (run);
+  CHECK (Valid (s) && Has (s, "\"available\": false") && Has (s, "\"code\": 17") && Has (s, "\"code\": 19") && Has (s, "\"planes\": []"));
+}
+
+// ---------------------------------------------------------------------------
+// Driver files, using made up ones
+// ---------------------------------------------------------------------------
+static const driver::Expectation kWant = { NV_ESC_MPO_DIAG, NV_MPO_DIAG_SIZE, NV_MPO_DIAG_VER };
+
+constexpr size_t kTable = 0x1200, kCodeRva = 0x1000, kCodeOff = 0x1000; // The second of three entries holds the command
+
+static void PutEntry (Buffer& b, size_t off, uint32_t command, uint32_t size, uint32_t type, uint32_t admin, uint64_t function)
+{
+  Put <uint32_t> (b, off, command);
+  Put <uint64_t> (b, off + 0x08, size);
+  Put <uint32_t> (b, off + 0x10, type);
+  Put <uint32_t> (b, off + 0x14, admin);
+  Put <uint64_t> (b, off + 0x28, function);
+}
+
+static Buffer DriverImage (void)
+{
+  Buffer b (0x3000, 0);
+  Put <uint16_t> (b, 0, IMAGE_DOS_SIGNATURE);
+  Put <int32_t>  (b, 0x3C, 0x80);
+
+  IMAGE_NT_HEADERS64 nt = { };
+  nt.Signature                           = IMAGE_NT_SIGNATURE;
+  nt.FileHeader.Machine                  = IMAGE_FILE_MACHINE_AMD64;
+  nt.FileHeader.NumberOfSections         = 2;
+  nt.FileHeader.SizeOfOptionalHeader     = sizeof (nt.OptionalHeader);
+  nt.OptionalHeader.Magic                = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+  nt.OptionalHeader.ImageBase            = 0x140000000;
+  nt.OptionalHeader.SizeOfImage          = 0x10000;
+  Put (b, 0x80, nt);
+
+  IMAGE_SECTION_HEADER code = { }, data = { };
+  code.VirtualAddress = kCodeRva; code.SizeOfRawData = 0x200;  code.PointerToRawData = kCodeOff; code.Characteristics = IMAGE_SCN_MEM_EXECUTE;
+  data.VirtualAddress = 0x5000;   data.SizeOfRawData = 0x1000; data.PointerToRawData = 0x1200;
+  Put (b, 0x80 + sizeof (nt), code);
+  Put (b, 0x80 + sizeof (nt) + sizeof (code), data);
+
+  const uint8_t cmp [] = { 0x83, 0x7B, 0x30, 0x05 }; // cmp dword ptr [rbx+30h], 5
+  memcpy (b.data () + kCodeOff + 0x19, cmp, sizeof (cmp));
+
+  const uint64_t function = 0x140000000ull + kCodeRva;
+  PutEntry (b, kTable,        0x06000012, 0x6F4,  0x103, 0, function);
+  PutEntry (b, kTable + 0x38, 0x06000013, 0xAAAF, 3,     1, function);
+  PutEntry (b, kTable + 0x70, 0xFFFFFFFF, 0,      0x10,  0, function);
+  return b;
+}
+
+static std::wstring TempFile (void)
+{
+  wchar_t dir [MAX_PATH] = { }, path [MAX_PATH] = { };
+  GetTempPathW (MAX_PATH, dir);
+  GetTempFileNameW (dir, L"nvm", 0, path);
+  return path;
+}
+
+static bool Accepts (const Buffer& b, std::string* reason = nullptr)
+{
+  const std::wstring path = TempFile ();
+  FILE* f = nullptr;
+  if (_wfopen_s (&f, path.c_str (), L"wb") != 0 || ! f) { printf ("Could not write a temporary file\n"); g_failures++; return false; }
+  fwrite (b.data (), 1, b.size (), f);
+  fclose (f);
+
+  std::string   why;
+  driver::Image image;
+  const bool    ok = image.Load (path, why) && image.Supports (kWant, why);
+  DeleteFileW (path.c_str ());
+  if (reason) *reason = why;
+  return ok;
+}
+
+template <typename T> static bool AcceptsAltered (size_t off, T v)
+{
+  Buffer b = DriverImage ();
+  Put (b, off, v);
+  return Accepts (b);
+}
+
+static void TestDriverFile (void)
+{
+  constexpr size_t entry = kTable + 0x38;
+  std::string why;
+
+  CHECK (Accepts (DriverImage (), &why));
+  if (! why.empty ()) printf ("  (%s)\n", why.c_str ());
+
+  CHECK (! AcceptsAltered <uint32_t> (entry,        0x06000015)); // Other command
+  CHECK (! AcceptsAltered <uint32_t> (entry + 0x08, 0xAAB0));     // Other size
+  CHECK (! AcceptsAltered <uint32_t> (entry + 0x10, 0x103));      // Allows larger packets
+  CHECK (! AcceptsAltered <uint32_t> (entry + 0x14, 0));          // Not for administrators only
+  CHECK (! AcceptsAltered <uint32_t> (entry + 0x18, 1));          // Other flags
+  CHECK (! AcceptsAltered <uint32_t> (entry + 0x1C, 1));
+  CHECK (! AcceptsAltered <uint8_t>  (kCodeOff + 0x1C, 6));       // Other version
+  CHECK (! AcceptsAltered <uint8_t>  (kCodeOff + 0x1B, 0x34));    // Compares another field
+  CHECK (! AcceptsAltered <uint32_t> (kTable, 0x07000012));       // Previous entry is of another group
+  CHECK (! AcceptsAltered <uint32_t> (kTable, 0x06000014));       // Previous entry is out of order
+  CHECK (! AcceptsAltered <uint32_t> (kTable + 0x70, 0x06000001));
+  CHECK (! AcceptsAltered <uint32_t> (kTable + 0x70, 0x07000014));
+  CHECK (  AcceptsAltered <uint32_t> (kTable + 0x70, 0x06000014));
+  CHECK (! AcceptsAltered <uint64_t> (entry + 0x28, 0));                  // No function
+  CHECK (! AcceptsAltered <uint64_t> (entry + 0x28, 0x150000000ull));     // Function is outside of the image
+  CHECK (! AcceptsAltered <uint64_t> (entry + 0x28, 0xFFFFFFFFFFFFFFFFull));
+  CHECK (! AcceptsAltered <uint16_t> (0, 0));
+  CHECK (! AcceptsAltered <int32_t>  (0x3C, 0x7FFFFFF0));
+  CHECK (! AcceptsAltered <int32_t>  (0x3C, -1));
+  CHECK (! AcceptsAltered <uint16_t> (0x84, IMAGE_FILE_MACHINE_ARM64));
+
+  // The same code, but in data
+  Buffer data = DriverImage ();
+  memcpy (data.data () + 0x1600, data.data () + kCodeOff, 0x40);
+  Put <uint64_t> (data, entry + 0x28, 0x140005400ull);
+  CHECK (! Accepts (data, &why) && Has (why, "no validation function"));
+
+  Buffer b = DriverImage ();
+  memcpy (b.data () + 0x2000, b.data () + entry, 0x38);
+  CHECK (! Accepts (b, &why) && Has (why, "more than once"));
+
+  // The command as the first and last thing in a file
+  Buffer edge = DriverImage ();
+  edge.resize (entry + 0x38);
+  CHECK (! Accepts (edge));
+
+  for (size_t n : { size_t (0), size_t (1), size_t (0x40), size_t (0x1001), size_t (0x1100) }) {
+    Buffer cut = DriverImage ();
+    cut.resize (n);
+    CHECK (! Accepts (cut));
+  }
+
+  driver::Image image;
+  CHECK (! image.Load (L"Z:\\does\\not\\exist.sys", why));
+}
+
+// ---------------------------------------------------------------------------
+// Registry
+// ---------------------------------------------------------------------------
+static void TestRegistry (void)
+{
+  const std::wstring root = L"Software\\NvMpoTests_" + std::to_wstring (GetCurrentProcessId ());
+  HKEY hKey = nullptr, hRead = nullptr;
+
+  CHECK (RegCreateKeyExW (HKEY_CURRENT_USER, root.c_str (), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &hKey, nullptr) == ERROR_SUCCESS);
+  if (! hKey) return;
+
+  const DWORD other = 42;
+  RegSetValueExW (hKey, L"Unrelated", 0, REG_DWORD, reinterpret_cast <const BYTE*> (&other), sizeof (other));
+
+  mpo::Values v, a, b;
+  a.control = 3; a.userControl = 0xD;
+  b.control = 2; b.userControl = 0xD; b.maxPlanes = 4;
+
+  CHECK (mpo::Read  (hKey, v) == ERROR_SUCCESS && v == mpo::Values { });
+  CHECK (mpo::Write (hKey, a) == ERROR_SUCCESS && mpo::Read (hKey, v) == ERROR_SUCCESS && v == a);
+  CHECK (mpo::Write (hKey, b) == ERROR_SUCCESS && mpo::Read (hKey, v) == ERROR_SUCCESS && v == b);
+  CHECK (mpo::Write (hKey, mpo::Values { }) == ERROR_SUCCESS && mpo::Read (hKey, v) == ERROR_SUCCESS && v == mpo::Values { });
+  CHECK (mpo::Write (hKey, mpo::Values { }) == ERROR_SUCCESS);
+
+  DWORD data = 0, cb = sizeof (data);
+  CHECK (RegGetValueW (hKey, nullptr, L"Unrelated", RRF_RT_REG_DWORD, nullptr, &data, &cb) == ERROR_SUCCESS && data == other);
+
+  // Values of another type are not touched
+  RegSetValueExW (hKey, mpo::kControl, 0, REG_SZ, reinterpret_cast <const BYTE*> (L"3"), 4);
+  CHECK (mpo::Read (hKey, v) != ERROR_SUCCESS && mpo::Write (hKey, a) != ERROR_SUCCESS);
+  RegDeleteValueW (hKey, mpo::kControl);
+
+  CHECK (RegOpenKeyExW (HKEY_CURRENT_USER, root.c_str (), 0, KEY_QUERY_VALUE, &hRead) == ERROR_SUCCESS);
+  CHECK (mpo::Write (hRead, a) == ERROR_ACCESS_DENIED && mpo::Read (hKey, v) == ERROR_SUCCESS && v == mpo::Values { });
+  RegCloseKey (hRead);
+
+  // Pending restarts
+  const std::wstring boot = root + L"_Boot\\SinceBoot\\0000";
+  CHECK (! mpo::IsRestartPending (HKEY_CURRENT_USER, boot, a));
+  CHECK (mpo::KeepBaseline (HKEY_CURRENT_USER, boot, mpo::Values { }) == ERROR_SUCCESS);
+  CHECK (! mpo::IsRestartPending (HKEY_CURRENT_USER, boot, mpo::Values { }) && mpo::IsRestartPending (HKEY_CURRENT_USER, boot, a));
+  CHECK (mpo::KeepBaseline (HKEY_CURRENT_USER, boot, a) == ERROR_SUCCESS); // Only the first one is kept
+  CHECK (! mpo::IsRestartPending (HKEY_CURRENT_USER, boot, mpo::Values { }) && mpo::IsRestartPending (HKEY_CURRENT_USER, boot, a));
+
+  // A volatile key cannot have children that are not
+  HKEY hBoot = nullptr, hChild = nullptr;
+  CHECK (RegOpenKeyExW (HKEY_CURRENT_USER, boot.c_str (), 0, KEY_ALL_ACCESS, &hBoot) == ERROR_SUCCESS);
+  CHECK (RegCreateKeyExW (hBoot, L"x", 0, nullptr, 0, KEY_READ, nullptr, &hChild, nullptr) == ERROR_CHILD_MUST_BE_VOLATILE);
+  RegCloseKey (hBoot);
+
+  RegCloseKey (hKey);
+  RegDeleteTreeW (HKEY_CURRENT_USER, (root + L"_Boot").c_str ());
+  CHECK (RegDeleteTreeW (HKEY_CURRENT_USER, root.c_str ()) == ERROR_SUCCESS);
+}
+
+static bool Says (uint32_t bits, const wchar_t* what)
+{
+  mpo::Values v;
+  v.control = mpo::Control_Custom;
+  v.userControl = bits;
+  return mpo::Describe (v).find (what) != std::wstring::npos;
+}
+
+static void TestDescriptions (void)
+{
+  for (uint32_t bits = 0; bits < 16; bits += 2) CHECK (Says (bits, L"MPO is off"));
+  for (uint32_t bits : { 0x7u, 0xBu, 0xFu })    CHECK (Says (bits, L"fixed split"));
+  CHECK (Says (0x1, L"one display") && Says (0x9, L"one display") && Says (0x3, L"its own planes"));
+  CHECK (Says (0x5, L"borrow") && ! Says (0x5, L"reclaimed") && Says (0xD, L"reclaimed"));
+}
+
+int main (void)
+{
+  TestAnswers      ();
+  TestText         ();
+  TestJson         ();
+  TestDriverFile   ();
+  TestRegistry     ();
+  TestDescriptions ();
+
+  printf ("%d checks, %d failed\n", g_checks, g_failures);
+  return g_failures ? 1 : 0;
+}
