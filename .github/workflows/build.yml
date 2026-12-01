@@ -70,7 +70,7 @@ jobs:
           $suffix = if ($env:VERSION) { $env:VERSION } else { $env:GITHUB_SHA.Substring(0, 7) }
 
           New-Item -ItemType Directory package, dist | Out-Null
-          Copy-Item bin\NvMpoDiag.exe, bin\NvMpoMon.exe, bin\NvMpoConfig.exe, README.md package
+          Copy-Item bin\NvMpoDiag.exe, bin\NvMpoMon.exe, bin\NvMpoConfig.exe, README.md, LICENSE package
           $zip = "dist\NvMpoDiag-$suffix.zip"
           Compress-Archive -Path package\* -DestinationPath $zip
 

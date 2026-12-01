@@ -132,3 +132,7 @@ These are undocumented as well, and come from static analysis of Windows build 2
   are interpretations of driver code, and some reasons are never exported.
 - **Capabilities:** `MPO3` is likely what dxdiag lists as `HDR (MPO3)`. Overlay formats are not printed.
 - **Risk:** it is an undocumented kernel interface. Use it at your own risk.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
