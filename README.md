@@ -1,13 +1,14 @@
 # NvMpoDiag
 
-Two small tools for Multi-Plane Overlays (MPO) on NVIDIA graphics cards. Both ask for
+Three small tools for Multi-Plane Overlays (MPO) on NVIDIA graphics cards. All of them ask for
 administrator rights.
 
 - **NvMpoDiag** shows why the display driver does or does not offer MPO on each display.
+- **NvMpoMon** shows the planes that displays use while it is running.
 - **NvMpoConfig** changes the registry values that control MPO in the driver.
 
 Builds are published under [Releases](https://github.com/Aemony/NvMpoDiag/releases).
-`build.bat`, or `NvMpoDiag.sln`, builds both, and their tests, into `bin\`. It needs Visual Studio with the C++ tools.
+`build.bat`, or `NvMpoDiag.sln`, builds them, and their tests, into `bin\`. It needs Visual Studio with the C++ tools.
 
 ## NvMpoConfig
 
@@ -52,14 +53,9 @@ for their desktop, but does not report how many have one. The registry values th
 changes are printed as well. If it changed them since the driver was started, the values from before
 that are printed too, as those are likely in effect.
 
-`--watch` continues after that with the planes that are offered and in use, the planes that are assigned
-to displays, refusals, modes, and what Windows reports, whenever one of them changes. Short changes
-between two checks are missed. If the driver is restarted, its file is checked again before it is asked.
-
 | Option | Effect |
 |---|---|
 | `--verbose` | Also print the individual fields |
-| `--watch` | Print what changes, every second, until Ctrl+C is pressed |
 | `--json` | Print JSON instead of text |
 | `--output <file>` | Write the JSON to a new file instead, for callers that cannot read the output of an elevated process |
 | `--report <file>` | Also write everything to a new file for bug reports: the text, the JSON and the answers of the driver. It names the displays and graphics cards. |
@@ -67,16 +63,40 @@ between two checks are missed. If the driver is restarted, its file is checked a
 | `--load <file>` | Print answers saved by `--dump` or `--report`, without contacting the driver |
 | `--dry-run` | Resolve the displays but send nothing to the driver |
 
-### How it works
+## NvMpoMon
+
+Run `NvMpoMon.exe`. It shows the displays and the planes that they use now, is redrawn twice per second,
+and stops when Ctrl+C is pressed:
+
+```text
+[16:15:21] NVIDIA driver 621.35, Ctrl+C stops
+
+PGO27QFS (\\.\DISPLAY1), 2560 x 1440 @ 144 Hz: 1 of 3 planes in use
+    Plane 0: 2560 x 1440 at (0, 0)
+
+LG TV SSCR2 (\\.\DISPLAY2), 3840 x 2160 @ 144 Hz: 1 of 3 planes in use
+    Plane 1: 1920 x 1080 at (0, 0), scaled to 3840 x 2160 (2.00x)
+
+NVIDIA GeForce RTX 4090: 4 planes assigned for MPO to 2 displays, 2 in use
+```
+
+`--watch` prints what NvMpoDiag does instead, and then, with the time, the planes that are offered and in use,
+the planes that are assigned to displays, refusals, modes, and what Windows reports, whenever one of them changes.
+It checks every second. In both cases, short changes between two checks are missed. If the driver is restarted,
+its file is checked again before it is asked.
+
+Both modes ask the driver in the same way as NvMpoDiag, so the limitations below apply here as well.
+
+## How it works
 
 It sends an undocumented, driver-private `D3DKMTEscape`, command `0x06000013`, keyed on the
 display's VidPn target id. The format comes from static analysis of `nvlddmkm.sys` 621.35.
 
 Windows' part comes from `D3DKMTGetMultiPlaneOverlayCaps`. It also has counts of RGB and YUV planes,
-which `--verbose` prints. NVIDIA 621.35 has no separate planes for the two. It reports the planes
+which `NvMpoDiag --verbose` prints. NVIDIA 621.35 has no separate planes for the two. It reports the planes
 beyond the first of each display for both, summed over all displays of the card.
 
-### Settings of Windows
+## Settings of Windows
 
 | Value | Key below `HKLM` | Meaning |
 |---|---|---|
@@ -86,7 +106,7 @@ beyond the first of each display for both, summed over all displays of the card.
 These are undocumented as well, and come from static analysis of Windows build 26100.9974.
 `OverlayTestMode` only affects DWM, so Windows still reports the planes with it.
 
-### Limitations
+## Limitations
 
 - **Driver versions:** only 621.35 has been verified. Before anything is sent, the running
   driver's file is checked for a command with the same number, packet size, type, access

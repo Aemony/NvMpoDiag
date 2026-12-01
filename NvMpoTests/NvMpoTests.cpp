@@ -7,7 +7,8 @@
 #include "../NvMpoDiag/Monitor.h"
 #include "../NvMpoDiag/Report.h"
 #include "../NvMpoDiag/ReportFile.h"
-#include "../NvMpoDiag/Watch.h"
+#include "../NvMpoMon/Live.h"
+#include "../NvMpoMon/Watch.h"
 #include "../NvMpoDiag/WindowsMpo.h"
 
 #pragma comment (lib, "advapi32.lib")
@@ -478,6 +479,54 @@ static Run Watched (void)
   return run;
 }
 
+static void TestLive (void)
+{
+  Run  run  = Watched ();
+  auto Text = [](const Run& r) { std::string s; for (const auto& l : live::View (r, "Title")) s += l + "\n"; return s; };
+
+  std::string s = Text (run);
+  CHECK (s.compare (0, 6, "Title\n") == 0 && Has (s, "\nLG (D1), 3840 x 2160 @ 120 Hz: 2 of 3 planes in use\n    Plane 0: ") && Has (s, "    Plane 1: "));
+  CHECK (Has (s, "planes assigned for MPO to 2 displays, 2 in use\n"));
+
+  // Scaled, evenly and not
+  auto& flip = run.displays [0].report.flip;
+  for (int k = 1; k < 9; k++) flip [0].v [k] = 0;
+  flip [0].v [3] = 1920; flip [0].v [4] = 1080; flip [0].v [7] = 1920; flip [0].v [8] = 1080;
+  CHECK (Has (Text (run), "Plane 0: 1920 x 1080 at (0, 0)\n"));
+  flip [0].v [7] = 3840; flip [0].v [8] = 2160;
+  CHECK (Has (Text (run), "1920 x 1080 at (0, 0), scaled to 3840 x 2160 (2.00x)\n"));
+  flip [0].v [8] = 1080;
+  CHECK (Has (Text (run), "scaled to 3840 x 1080 (2.00x by 1.00x)\n"));
+  flip [0].v [3] = 0;
+  CHECK (Has (Text (run), "0 x 1080 at (0, 0), scaled to 3840 x 1080\n"));
+
+  // Planes that are gone
+  flip [1].empty = true;
+  CHECK (! Has (Text (run), "Plane 1"));
+
+  // Refused, not answered, and not asked
+  run.displays [0].report.planes  = 1;
+  run.displays [0].report.reasons = 0x80;
+  s = Text (run);
+  CHECK (Has (s, "MPO is unavailable") && ! Has (s, "of 1 planes") && Has (s, ", 0 in use"));
+  run.displays [0].hasReport = false;
+  run.displays [0].error     = "No answer.";
+  run.error                  = "Not asked.";
+  run.displayPower           = 0;
+  s = Text (run);
+  CHECK (Has (s, "  No answer.\n") && Has (s, "\nNot asked.\n") && Has (s, "turned off to save power"));
+
+  // Lines are cut by character, and cannot control the console
+  CHECK (live::Cut ("abc", 2) == "ab" && live::Cut ("abc", 3) == "abc" && live::Cut ("a\x1b[2J\n", 9) == "a?[2J?");
+  CHECK (live::Cut ("\xC3\xA4\xC3\xB6z", 2) == "\xC3\xA4\xC3\xB6");
+
+  CHECK (live::Frame ({ "a", "b" }, 80, 3) == "\x1b[H\x1b[Ka\r\n\x1b[Kb\r\n\x1b[J");
+  CHECK (live::Frame ({ "a", "b" }, 80, 2) == "\x1b[H\x1b[Ka\r\n\x1b[Kb"); // Must not scroll
+  CHECK (live::Frame ({ "a", "b", "c" }, 5, 2) == "\x1b[H\x1b[Ka\r\n\x1b[K... 2");
+  CHECK (live::Frame ({ "a", "b" }, 5, 1) == "\x1b[H\x1b[K... 2");
+  CHECK (live::Frame ({ "a" }, 0, 0) == "\x1b[H");
+}
+
 static void TestWatch (void)
 {
   const Run was = Watched ();
@@ -499,7 +548,22 @@ static void TestWatch (void)
   std::string s = watch::Changes (was, now);
   CHECK (Has (s, "LG (D1): planes moved or resized\n") && Has (s, "shown at (100, 190)"));
 
-  // Another plane
+  // The same on another plane, and on several others
+  now.displays [0].report = was.displays [0].report;
+  for (auto& p : now.displays [0].report.flip) if (! p.empty && p.slot == 1) p.slot = 2;
+  s = watch::Changes (was, now);
+  CHECK (Has (s, "LG (D1): now on another plane") && Has (s, "Plane 2: ") && ! Has (s, "moved"));
+  for (auto& p : now.displays [0].report.flip) if (! p.empty && p.slot == 0) p.slot = 1;
+  s = watch::Changes (was, now);
+  CHECK (Has (s, "LG (D1): now on other planes") && ! Has (s, "moved"));
+
+  // Moved as well
+  now.displays [0].report = was.displays [0].report;
+  for (auto& p : now.displays [0].report.flip) if (! p.empty && p.slot == 1) { p.slot = 2; p.v [5] += 10; }
+  s = watch::Changes (was, now);
+  CHECK (Has (s, "planes moved or resized") && ! Has (s, "now on"));
+
+  // An additional plane
   b = GoodAnswer ();
   PutPlane (b, 2, 2, 0, 0, 10, 10);
   now.displays [0].report = Parse (b);
@@ -1011,6 +1075,7 @@ int main (void)
   TestJson         ();
   TestWindowsMpo   ();
   TestWatch        ();
+  TestLive         ();
   TestMonitor      ();
   TestReportFile   ();
   TestBackup       ();

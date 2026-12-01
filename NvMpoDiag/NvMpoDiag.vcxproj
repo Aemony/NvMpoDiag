@@ -49,11 +49,11 @@
     <ClInclude Include="Gpu.h" />
     <ClInclude Include="Json.h" />
     <ClInclude Include="Monitor.h" />
+    <ClInclude Include="Query.h" />
     <ClInclude Include="Report.h" />
     <ClInclude Include="ReportFile.h" />
-    <ClInclude Include="Watch.h" />
     <ClInclude Include="WindowsMpo.h" />
     <ResourceCompile Include="NvMpoDiag.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
-</Project>
+</Project>

@@ -1,0 +1,5 @@
+#include <windows.h>
+
+#define APP_NAME        "NvMpoMon"
+#define APP_DESCRIPTION "NVIDIA MPO Monitor"
+#include "../Common/VersionInfo.rc2"

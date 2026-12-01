@@ -1,15 +1,23 @@
-// What changed between two runs, for --watch.
+// What changed between two runs, for NvMpoMon --watch.
 
 #pragma once
 
-#include "Json.h"
+#include "../NvMpoDiag/Json.h"
 
 #include <cstring>
 
 namespace watch
 {
-  // Whether two flips show the same. What else the driver keeps in them, such as ids, does not matter.
-  inline bool SamePlanes (const Report& a, const Report& b)
+  struct PlaneChanges
+  {
+    bool   shown    = false; // Something else is shown, or elsewhere
+    size_t switched = 0;     // Images that are only shown on another plane
+
+    bool Any (void) const { return shown || switched > 0; }
+  };
+
+  // What differs between two flips. What else the driver keeps in them, such as ids, does not matter.
+  inline PlaneChanges ComparePlanes (const Report& a, const Report& b)
   {
     auto Shown = [](const Report& r)
     {
@@ -18,11 +26,15 @@ namespace watch
       return out;
     };
 
-    const auto x = Shown (a), y = Shown (b);
-    if (x.size () != y.size ()) return false;
-    for (size_t i = 0; i < x.size (); i++)
-      if (x [i]->slot != y [i]->slot || memcmp (&x [i]->v [1], &y [i]->v [1], 8 * sizeof (int32_t)) != 0) return false;
-    return true;
+    PlaneChanges out;
+    const auto   x = Shown (a), y = Shown (b);
+    out.shown = (x.size () != y.size ());
+    for (size_t i = 0; i < x.size () && ! out.shown; i++)
+    {
+      out.shown     = (memcmp (&x [i]->v [1], &y [i]->v [1], 8 * sizeof (int32_t)) != 0);
+      out.switched += (x [i]->slot != y [i]->slot);
+    }
+    return out;
   }
 
   inline std::string Title (const Result& d)
@@ -61,16 +73,18 @@ namespace watch
     {
       const Report &a = was.report, &b = now.report;
       const bool    offer = (a.planes != b.planes), refusal = (a.reasons != b.reasons || a.outputs != b.outputs);
+      const auto    changes = ComparePlanes (a, b);
       std::string   text;
 
       if (offer)                             { Append (text, "%u plane%s offered (was %u)", b.planes, b.planes == 1 ? "" : "s", a.planes); Add (line, text); text.clear (); }
       if (! (a.planes > 1) && ! (b.planes > 1))          { } // Flips without MPO are of no interest
       else if (a.visible != b.visible)       { Append (text, "%u in use (was %u)", b.visible, a.visible);                                  Add (line, text); }
-      else if (! SamePlanes (a, b))            Add (line, "planes moved or resized");
+      else if (changes.shown)                  Add (line, "planes moved or resized");
+      else if (changes.switched > 0)           Add (line, changes.switched == 1 ? "now on another plane" : "now on other planes");
       if (refusal && b.planes <= 1)            Add (line, "another reason");
 
       // Without MPO, the planes are not a part of the summary
-      if (! line.empty () && (offer || (b.planes > 1 ? ! SamePlanes (a, b) : refusal))) more = Summary (b);
+      if (! line.empty () && (offer || (b.planes > 1 ? changes.Any () : refusal))) more = Summary (b);
     }
 
     if (now.details.driverOverride != was.details.driverOverride || now.details.windowsOverride != was.details.windowsOverride)

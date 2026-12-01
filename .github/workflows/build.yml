@@ -64,13 +64,13 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          foreach ($name in 'NvMpoDiag', 'NvMpoConfig') {
+          foreach ($name in 'NvMpoDiag', 'NvMpoMon', 'NvMpoConfig') {
             if (-not (Test-Path "bin\$name.exe")) { throw "$name.exe was not built." }
           }
           $suffix = if ($env:VERSION) { $env:VERSION } else { $env:GITHUB_SHA.Substring(0, 7) }
 
           New-Item -ItemType Directory package, dist | Out-Null
-          Copy-Item bin\NvMpoDiag.exe, bin\NvMpoConfig.exe, README.md package
+          Copy-Item bin\NvMpoDiag.exe, bin\NvMpoMon.exe, bin\NvMpoConfig.exe, README.md package
           $zip = "dist\NvMpoDiag-$suffix.zip"
           Compress-Archive -Path package\* -DestinationPath $zip
 
