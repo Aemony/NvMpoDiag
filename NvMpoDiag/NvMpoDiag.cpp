@@ -9,7 +9,9 @@
 #include "../Common/Adapter.h"
 #include "DriverFile.h"
 #include "Json.h"
+#include "Monitor.h"
 #include "Report.h"
+#include "ReportFile.h"
 #include "Version.h"
 #include "Watch.h"
 #include "WindowsMpo.h"
@@ -83,7 +85,7 @@ static uint32_t NvDriverVersion (void)
   return (pGet && pGet (&ver, branch) == 0) ? ver : 0;
 }
 
-struct TargetInfo { uint32_t id = 0; std::wstring name; };
+struct TargetInfo { uint32_t id = 0; std::wstring name, devicePath; };
 
 // VidPn target id and friendly name of the display driven by a GDI device name
 static bool GetTarget (const std::wstring& gdi, TargetInfo& out)
@@ -114,7 +116,10 @@ static bool GetTarget (const std::wstring& gdi, TargetInfo& out)
     target.header.id        = paths [i].targetInfo.id;
 
     if (DisplayConfigGetDeviceInfo (&target.header) == ERROR_SUCCESS)
-      out.name = target.monitorFriendlyDeviceName;
+    {
+      out.name       = target.monitorFriendlyDeviceName;
+      out.devicePath = target.monitorDevicePath;
+    }
     return true;
   }
   return false;
@@ -207,8 +212,9 @@ static std::string Utf8 (const std::wstring& w)
 struct Options
 {
   bool           dry = false, verbose = false, json = false, watch = false;
-  bool           quiet = false; // Not an option of the user
-  const wchar_t *dump = nullptr, *load = nullptr, *output = nullptr;
+  bool           quiet = false;           // Not an option of the user
+  std::string   *capture = nullptr;       // Text is added to this as well
+  const wchar_t *dump = nullptr, *load = nullptr, *output = nullptr, *report = nullptr;
 };
 
 static bool ParseOptions (int argc, wchar_t** argv, Options& o)
@@ -221,11 +227,14 @@ static bool ParseOptions (int argc, wchar_t** argv, Options& o)
     else if (! wcscmp (argv [i], L"--json"))           o.json    = true;
     else if (! wcscmp (argv [i], L"--watch"))          o.watch   = true;
     else if (! wcscmp (argv [i], L"--output") && more) o.output  = argv [++i];
+    else if (! wcscmp (argv [i], L"--report") && more) o.report  = argv [++i];
     else if (! wcscmp (argv [i], L"--dump")   && more) o.dump    = argv [++i];
     else if (! wcscmp (argv [i], L"--load")   && more) o.load    = argv [++i];
     else return false;
   }
-  if (o.watch && (o.json || o.dry || o.dump || o.load)) return false;
+  if (o.watch  && (o.json || o.dry || o.dump || o.load || o.report)) return false;
+  if (o.report && (o.json || o.dry || o.load))                       return false;
+  if (o.report) o.verbose = true;
   return ! o.output || o.json;
 }
 
@@ -236,8 +245,9 @@ static void PrintUsage (void)
           "  --watch          Print what changes, until Ctrl+C is pressed\n"
           "  --json           Print JSON instead of text\n"
           "  --output <file>  Write the JSON to a new file instead\n"
+          "  --report <file>  Also write everything to a new file, for bug reports\n"
           "  --dump <prefix>  Save the raw answers as <prefix>_<monitor>_<display>.bin\n"
-          "  --load <file>    Print an answer saved by --dump, without contacting the driver\n"
+          "  --load <file>    Print answers saved by --dump or --report, without contacting the driver\n"
           "  --dry-run        Resolve the displays but send nothing to the driver\n", NVMPO_VERSION_STRING);
 }
 
@@ -257,40 +267,61 @@ static bool Interpret (const Buffer& buf, const Expected* win, Result& out)
 // Text is printed as it becomes available, unless the output is JSON
 static void Say (const Options& o, const std::string& text)
 {
+  if (o.capture && ! o.quiet) *o.capture += text;
   if (! o.json && ! o.quiet) fwrite (text.data (), 1, text.size (), stdout);
 }
 
-static bool LoadFile (const Options& o, Run& run)
+static bool LoadAnswer (const Options& o, Run& run, const Buffer& buf)
 {
-  Buffer buf (NV_MPO_DIAG_SIZE + 1, 0);
-
-  FILE* f = nullptr;
-  if (_wfopen_s (&f, o.load, L"rb") != 0 || ! f) { run.error = "Could not open " + Utf8 (o.load); return false; }
-  buf.resize (fread (buf.data (), 1, buf.size (), f));
-  fclose (f);
-
-  if (! IsSavedAnswer (buf)) { run.error = Utf8 (o.load) + " is not a saved answer."; return false; }
-
   Result res;
   res.target   = At <uint32_t> (buf, 0x38);
   const bool ok = Interpret (buf, nullptr, res);
   res.source   = res.report.source;
 
-  Say (o, Utf8 (o.load) + "\n");
+  Append (res.device, "Target 0x%08X", res.target);
+  Say (o, "\n" + res.device + "\n");
   if (ok)
   {
     // Other displays of the GPU are not a part of the file
     Gpu gpu;
     gpu.complete = false;
     gpu.Add (res.report);
+    res.gpu = static_cast <int> (run.gpus.size ());
     run.gpus.push_back (gpu);
-    res.gpu = 0;
 
     Say (o, Summary (res.report) + (o.verbose ? Details (res.report, buf) : "") + Summary (gpu));
   }
   else Say (o, "  " + res.error + "\n");
 
   run.displays.push_back (res);
+  return ok;
+}
+
+static bool LoadFile (const Options& o, Run& run)
+{
+  Buffer buf (reportfile::kMaxSize + 1, 0);
+
+  FILE* f = nullptr;
+  if (_wfopen_s (&f, o.load, L"rb") != 0 || ! f) { run.error = "Could not open " + Utf8 (o.load); return false; }
+  buf.resize (fread (buf.data (), 1, buf.size (), f));
+  fclose (f);
+
+  std::vector <Buffer> answers;
+  const std::string    text (buf.begin (), buf.end ());
+
+  if (reportfile::IsReport (text) && buf.size () <= reportfile::kMaxSize)
+  {
+    if (! reportfile::ToAnswers (text, answers)) { run.error = Utf8 (o.load) + " is damaged.";      return false; }
+    if (answers.empty ())                        { run.error = Utf8 (o.load) + " has no answers.";  return false; }
+  }
+  else answers.push_back (buf);
+
+  for (const auto& a : answers)
+    if (! IsSavedAnswer (a)) { run.error = Utf8 (o.load) + " is not a saved answer."; return false; }
+
+  bool ok = true;
+  Say (o, Utf8 (o.load) + "\n");
+  for (const auto& a : answers) ok = LoadAnswer (o, run, a) && ok;
   return ok;
 }
 
@@ -332,6 +363,19 @@ static bool CanAsk (const Options& o, Run& run, uint32_t ver)
 
   if (! o.dry && ! IsElevated ()) { run.error = "The driver only answers elevated processes. Run as administrator."; return false; }
   return true;
+}
+
+// Whether the driver key of an adapter has an EDID override for a monitor
+static bool HasDriverOverride (adapter::Handle hAdapter, const std::wstring& pnp)
+{
+  const auto         id   = monitor::ParseId (pnp);
+  const std::wstring path = adapter::DriverKey (hAdapter);
+  HKEY               hKey = nullptr;
+  if (! id || path.empty () || RegOpenKeyExW (HKEY_LOCAL_MACHINE, path.c_str (), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) return false;
+
+  const bool has = monitor::HasDriverOverride (hKey, *id);
+  RegCloseKey (hKey);
+  return has;
 }
 
 // What the driver was checked for
@@ -403,6 +447,8 @@ static bool Collect (const Options& o, Run& run, Session& session)
     res.height  = mode.dmPelsHeight;
     res.refresh = mode.dmDisplayFrequency;
     res.target  = target.id;
+    res.details.fastest         = monitor::FastestMode (disp.gdi);
+    res.details.windowsOverride = monitor::HasWindowsOverride (target.devicePath);
 
     std::string text, windows;
     Append (text, "\n%s (%s, %s), %u x %u @ %u Hz\n", res.name.c_str (), res.monitor.c_str (), res.device.c_str (), res.width, res.height, res.refresh);
@@ -417,6 +463,7 @@ static bool Collect (const Options& o, Run& run, Session& session)
     {
       res.source  = open.VidPnSourceId;
       res.windows = QueryWindowsMpo (open.hAdapter, open.VidPnSourceId);
+      res.details.driverOverride = HasDriverOverride (open.hAdapter, disp.monitor);
 
       size_t gpu = 0;
       while (gpu < adapters.size () && memcmp (&adapters [gpu], &open.AdapterLuid, sizeof (LUID)) != 0) gpu++;
@@ -454,6 +501,7 @@ static bool Collect (const Options& o, Run& run, Session& session)
         else
         {
           const Expected win = { res.source, res.target };
+          res.answer = buf;
           if (Interpret (buf, &win, res)) text += Summary (res.report) + (o.verbose ? Details (res.report, buf) : "");
 
           if (o.dump)
@@ -475,7 +523,8 @@ static bool Collect (const Options& o, Run& run, Session& session)
       if (res.hasReport) run.gpus [gpu].Add (res.report);
       else               run.gpus [gpu].complete = false;
 
-      windows = Summary (res.windows, res.hasReport ? &res.report : nullptr, o.verbose);
+      windows = monitor::Summary (res.details, { res.width, res.height, res.refresh }, res.hasReport ? &res.report : nullptr) +
+                Summary (res.windows, res.hasReport ? &res.report : nullptr, o.verbose);
 
       KMT_CLOSEADAPTER close = { open.hAdapter };
       pClose (&close);
@@ -554,6 +603,17 @@ static bool WriteNew (const wchar_t* path, const std::string& text)
   return ok;
 }
 
+static bool WriteReport (const Options& o, const Run& run, const std::string& text)
+{
+  std::string s = std::string (reportfile::kHeader) + "\n\n" + text + "\n--- JSON ---\n" + ToJson (run);
+  for (const auto& d : run.displays)
+    if (! d.answer.empty ()) s += reportfile::FromAnswer (d.device, d.answer);
+
+  const bool ok = WriteNew (o.report, s);
+  printf ("\n%s %s%s\n", ok ? "Saved" : "Could not write", Utf8 (o.report).c_str (), ok ? "" : ", does it exist already?");
+  return ok;
+}
+
 int wmain (int argc, wchar_t** argv)
 {
   PauseOnExit pause;
@@ -563,6 +623,9 @@ int wmain (int argc, wchar_t** argv)
 
   setvbuf (stdout, nullptr, _IONBF, 0);
   SetConsoleOutputCP (CP_UTF8);
+
+  std::string captured;
+  if (o.report) o.capture = &captured;
 
   Run run;
   run.version    = NVMPO_VERSION_STRING;
@@ -574,6 +637,7 @@ int wmain (int argc, wchar_t** argv)
   if (! o.json)
   {
     if (! run.error.empty ()) Say (o, (run.displays.empty () ? "" : "\n") + run.error + "\n");
+    if (o.report && ! WriteReport (o, run, captured)) return 3;
     if (o.watch) { Watch (o, run, session); pause.enabled = false; }
     return ok ? 0 : 1;
   }

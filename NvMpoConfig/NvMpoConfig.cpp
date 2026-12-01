@@ -1,6 +1,7 @@
 // NvMpoConfig - Changes the registry values that control MPO in NVIDIA's display driver.
 
 #include "../Common/Adapter.h"
+#include "../Common/WindowsSettings.h"
 #include "MpoRegistry.h"
 #include "resource.h"
 #include "Version.h"
@@ -21,11 +22,14 @@
 constexpr uint32_t kMaxPlanesListed = 8;
 constexpr wchar_t  kTitle []        = L"NVIDIA MPO Configuration";
 
-struct Gpu { std::wstring name, keyPath; };
+struct Gpu { std::wstring name, keyPath, instance; };
 
 static std::vector <Gpu> g_gpus;
 static mpo::Values       g_saved;         // What the registry holds for the selected GPU
 static bool              g_usable = false; // Whether g_saved could be read
+static mpo::Values       g_backup;         // From before the first change
+static bool              g_hasBackup = false;
+static bool              g_restarting = false;
 
 // ---------------------------------------------------------------------------
 // The driver key is resolved through the device, as its index can change when the
@@ -55,11 +59,47 @@ static std::vector <Gpu> FindGpus (void)
     if (! Get (SPDRP_DRIVER,   driver, ARRAYSIZE (driver)))                                continue;
     if (! Get (SPDRP_DEVICEDESC, desc, ARRAYSIZE (desc))) wcscpy_s (desc, L"NVIDIA GPU");
 
-    out.push_back ({ desc, std::wstring (L"SYSTEM\\CurrentControlSet\\Control\\Class\\") + driver });
+    wchar_t instance [512] = { };
+    SetupDiGetDeviceInstanceIdW (hSet, &dev, instance, ARRAYSIZE (instance), nullptr);
+
+    out.push_back ({ desc, std::wstring (L"SYSTEM\\CurrentControlSet\\Control\\Class\\") + driver, instance });
   }
 
   SetupDiDestroyDeviceInfoList (hSet);
   return out;
+}
+
+// Restarts a device, which has its driver read the values again
+static DWORD RestartDevice (const std::wstring& instance, bool& needsReboot)
+{
+  needsReboot = false;
+
+  HDEVINFO hSet = SetupDiCreateDeviceInfoList (nullptr, nullptr);
+  if (hSet == INVALID_HANDLE_VALUE) return GetLastError ();
+
+  SP_DEVINFO_DATA dev = { };
+  dev.cbSize = sizeof (dev);
+
+  SP_PROPCHANGE_PARAMS change = { };
+  change.ClassInstallHeader.cbSize          = sizeof (change.ClassInstallHeader);
+  change.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+  change.StateChange                        = DICS_PROPCHANGE;
+  change.Scope                              = DICS_FLAG_CONFIGSPECIFIC;
+
+  DWORD err = ERROR_SUCCESS;
+  if (! SetupDiOpenDeviceInfoW (hSet, instance.c_str (), nullptr, 0, &dev) ||
+      ! SetupDiSetClassInstallParamsW (hSet, &dev, &change.ClassInstallHeader, sizeof (change)) ||
+      ! SetupDiCallClassInstaller (DIF_PROPERTYCHANGE, hSet, &dev))
+    err = GetLastError ();
+  else
+  {
+    SP_DEVINSTALL_PARAMS_W params = { };
+    params.cbSize = sizeof (params);
+    needsReboot   = SetupDiGetDeviceInstallParamsW (hSet, &dev, &params) && (params.Flags & (DI_NEEDRESTART | DI_NEEDREBOOT)) != 0;
+  }
+
+  SetupDiDestroyDeviceInfoList (hSet);
+  return err;
 }
 
 static std::wstring ErrorText (LSTATUS st)
@@ -145,6 +185,8 @@ static void Refresh (HWND hDlg)
 
   EnableWindow (GetDlgItem (hDlg, IDC_APPLY), g_usable && changed);
   EnableWindow (GetDlgItem (hDlg, IDC_RESET), g_usable && g_saved != mpo::Values { });
+  EnableWindow (GetDlgItem (hDlg, IDC_RESTORE), g_usable && g_hasBackup && g_saved != g_backup);
+  EnableWindow (GetDlgItem (hDlg, IDC_RESTART), ! g_restarting && SelectedGpu (hDlg) && ! SelectedGpu (hDlg)->instance.empty ());
 
   if (! g_usable) return;
 
@@ -182,6 +224,18 @@ static void ToControls (HWND hDlg)
   Refresh (hDlg);
 }
 
+// MPO can be turned off in Windows as well, whatever the driver offers
+static void ShowWindowsSettings (HWND hDlg)
+{
+  const WindowsSettings s = ReadWindowsSettings ();
+
+  std::wstring text;
+  if (s.KernelOff ()) text = L"DisableOverlays";
+  if (s.DwmOff    ()) text += (text.empty () ? L"" : L" and ") + std::wstring (L"OverlayTestMode");
+  if (! text.empty ()) text = L"MPO is also turned off in Windows, by " + text + L".";
+  SetDlgItemTextW (hDlg, IDC_WINDOWS, text.c_str ());
+}
+
 // Whether the values are in effect, which changes without us when the driver is restarted
 static void ShowPending (HWND hDlg)
 {
@@ -195,11 +249,15 @@ static void ShowPending (HWND hDlg)
 
 static void LoadSelected (HWND hDlg)
 {
-  g_saved  = { };
-  g_usable = false;
+  g_saved     = { };
+  g_backup    = { };
+  g_usable    = false;
+  g_hasBackup = false;
 
   if (const Gpu* gpu = SelectedGpu (hDlg))
   {
+    g_hasBackup = ! gpu->instance.empty () && mpo::ReadBackup (HKEY_LOCAL_MACHINE, mpo::BackupPath (gpu->instance), g_backup);
+
     HKEY    hKey = nullptr;
     LSTATUS st   = RegOpenKeyExW (HKEY_LOCAL_MACHINE, gpu->keyPath.c_str (), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey);
     if (st == ERROR_SUCCESS) {
@@ -217,19 +275,22 @@ static void LoadSelected (HWND hDlg)
   ToControls (hDlg);
 }
 
-static void Save (HWND hDlg, const mpo::Values& values)
+static bool Save (HWND hDlg, const mpo::Values& values, bool restore = false)
 {
   const Gpu* gpu = SelectedGpu (hDlg);
-  if (! gpu || ! g_usable) return;
+  if (! gpu || ! g_usable) return false;
 
   HKEY    hKey = nullptr;
   LSTATUS st   = RegOpenKeyExW (HKEY_LOCAL_MACHINE, gpu->keyPath.c_str (), 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &hKey);
   if (st == ERROR_SUCCESS)
   {
-    // Not being able to keep the old values only costs the restart hint
+    // Not being able to keep the old values only costs the restart hint and the way back to them
     mpo::Values before;
     if (mpo::Read (hKey, before) == ERROR_SUCCESS)
+    {
       mpo::KeepBaseline (HKEY_LOCAL_MACHINE, mpo::BaselinePath (gpu->keyPath), before, adapter::IdFromDriverKey (gpu->keyPath));
+      if (! restore && ! gpu->instance.empty ()) mpo::KeepBackup (HKEY_LOCAL_MACHINE, mpo::BackupPath (gpu->instance), before);
+    }
 
     st = mpo::Write (hKey, values);
     RegCloseKey (hKey);
@@ -237,10 +298,14 @@ static void Save (HWND hDlg, const mpo::Values& values)
 
   if (st != ERROR_SUCCESS) {
     MessageBoxW (hDlg, (L"The values could not be saved.\n\n" + ErrorText (st)).c_str (), kTitle, MB_ICONERROR);
-    return;
+    return false;
   }
 
+  // The next change starts from here
+  if (restore) mpo::DeleteBackup (HKEY_LOCAL_MACHINE, mpo::BackupPath (gpu->instance));
+
   LoadSelected (hDlg);
+  return true;
 }
 
 // Fills in the controls, nothing is saved until Apply
@@ -264,6 +329,47 @@ static void RemoveAll (HWND hDlg)
     Save (hDlg, mpo::Values { });
 }
 
+static void Restore (HWND hDlg)
+{
+  const std::wstring text = L"This restores the values from before they were first changed with this application:\n\n"
+                            L"MpoControl: " + Hex (g_backup.control) + L"\nMpoUserControl: " + Hex (g_backup.userControl) +
+                            L"\nMaxExposedPlanesPerSource: " + Hex (g_backup.maxPlanes) + L"\n\nRestore them?";
+  if (g_hasBackup && MessageBoxW (hDlg, text.c_str (), kTitle, MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2) == IDYES)
+    Save (hDlg, mpo::Values (g_backup), true);
+}
+
+static void RestartDriver (HWND hDlg)
+{
+  const Gpu* gpu = SelectedGpu (hDlg);
+  if (! gpu || gpu->instance.empty () || g_restarting) return;
+
+  std::wstring text = L"This restarts the display driver of the " + gpu->name + L".\n\n"
+                      L"The screens turn black for some seconds. Games and other applications that use the graphics card may close or "
+                      L"crash, so save your work first.";
+  if (g_usable && FromControls (hDlg) != g_saved) text += L"\n\nYour changes have not been applied yet, and will not take effect.";
+
+  if (MessageBoxW (hDlg, (text + L"\n\nRestart the driver now?").c_str (), kTitle, MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
+
+  g_restarting = true;
+  EnableWindow (GetDlgItem (hDlg, IDC_RESTART), FALSE);
+  SetCursor (LoadCursorW (nullptr, IDC_WAIT));
+
+  bool        needsReboot = false;
+  const DWORD err         = RestartDevice (gpu->instance, needsReboot);
+
+  g_restarting = false;
+  SetCursor (LoadCursorW (nullptr, IDC_ARROW));
+
+  // Unsaved changes in the controls are kept
+  ShowPending (hDlg);
+  Refresh     (hDlg);
+
+  if (err != ERROR_SUCCESS)
+    MessageBoxW (hDlg, (L"The driver could not be restarted. Restart Windows instead.\n\n" + ErrorText (static_cast <LSTATUS> (err))).c_str (), kTitle, MB_ICONERROR);
+  else if (needsReboot)
+    MessageBoxW (hDlg, L"The driver could not be restarted while it is in use. Restart Windows instead.", kTitle, MB_ICONWARNING);
+}
+
 // ---------------------------------------------------------------------------
 static INT_PTR CALLBACK DlgProc (HWND hDlg, UINT msg, WPARAM wParam, LPARAM)
 {
@@ -283,12 +389,13 @@ static INT_PTR CALLBACK DlgProc (HWND hDlg, UINT msg, WPARAM wParam, LPARAM)
       }
       if (! g_gpus.empty ()) ComboBox_SetCurSel (hGpu, 0);
 
-      LoadSelected (hDlg);
+      LoadSelected        (hDlg);
+      ShowWindowsSettings (hDlg);
       return TRUE;
     }
 
     case WM_ACTIVATE:
-      if (LOWORD (wParam) != WA_INACTIVE) ShowPending (hDlg);
+      if (LOWORD (wParam) != WA_INACTIVE) { ShowPending (hDlg); ShowWindowsSettings (hDlg); }
       break;
 
     case WM_COMMAND:
@@ -309,6 +416,8 @@ static INT_PTR CALLBACK DlgProc (HWND hDlg, UINT msg, WPARAM wParam, LPARAM)
 
         case IDC_APPLY: Save (hDlg, FromControls (hDlg)); return TRUE;
         case IDC_RESET: RemoveAll (hDlg);                 return TRUE;
+        case IDC_RESTORE: Restore       (hDlg);           return TRUE;
+        case IDC_RESTART: RestartDriver (hDlg);           return TRUE;
         case IDCANCEL:  EndDialog (hDlg, 0);              return TRUE;
 
         case IDC_PRESET_SPLIT:

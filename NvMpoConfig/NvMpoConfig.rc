@@ -1,7 +1,7 @@
 #include <windows.h>
 #include "resource.h"
 
-IDD_MAIN DIALOGEX 0, 0, 290, 274
+IDD_MAIN DIALOGEX 0, 0, 290, 286
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "NVIDIA MPO Configuration"
@@ -34,9 +34,13 @@ BEGIN
   LTEXT           "", IDC_RAW, 8, 223, 274, 8
   LTEXT           "", IDC_STATUS, 8, 235, 274, 8
 
-  PUSHBUTTON      "&Remove all values", IDC_RESET, 8, 253, 76, 14
-  DEFPUSHBUTTON   "&Apply", IDC_APPLY, 170, 253, 54, 14
-  PUSHBUTTON      "Close", IDCANCEL, 228, 253, 54, 14
+  LTEXT           "", IDC_WINDOWS, 8, 247, 274, 8
+
+  PUSHBUTTON      "&Remove all", IDC_RESET, 8, 265, 46, 14
+  PUSHBUTTON      "Restore &original", IDC_RESTORE, 58, 265, 60, 14
+  PUSHBUTTON      "Restart dri&ver", IDC_RESTART, 122, 265, 54, 14
+  DEFPUSHBUTTON   "&Apply", IDC_APPLY, 192, 265, 43, 14
+  PUSHBUTTON      "Close", IDCANCEL, 239, 265, 43, 14
 END
 
 #define APP_NAME        "NvMpoConfig"

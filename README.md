@@ -11,8 +11,10 @@ Builds are published under [Releases](https://github.com/Aemony/NvMpoDiag/releas
 
 ## NvMpoConfig
 
-Pick a graphics card and a preset or mode, then Apply and **restart Windows**, or the
-display driver. Remove all values returns to the driver's defaults. The values are stored in the
+Pick a graphics card and a preset or mode, then Apply and **restart Windows**, or use Restart driver.
+That turns the screens black for some seconds, and may close applications. Remove all returns to the
+driver's defaults, and Restore original to the values from before the first change. It also points out
+if MPO is turned off in Windows. The values are stored in the
 graphics card's driver key below
 `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`.
 
@@ -38,6 +40,9 @@ Windows build, and for each display:
 - what Windows reports: the number of planes, how far they can be scaled, and their capabilities,
   with the names that dxdiag uses
 
+If the driver treats a display as a group of outputs, its fastest mode is printed, as that is the likely
+reason. Overrides of the EDID of a display are pointed out.
+
 It points out if Windows and the driver disagree, if a setting of Windows affects MPO (see below), and
 if the displays are turned off to save power, as Windows then does not report MPO. What Windows reports is also printed for drivers that cannot be asked.
 
@@ -57,8 +62,9 @@ between two checks are missed. If the driver is restarted, its file is checked a
 | `--watch` | Print what changes, every second, until Ctrl+C is pressed |
 | `--json` | Print JSON instead of text |
 | `--output <file>` | Write the JSON to a new file instead, for callers that cannot read the output of an elevated process |
+| `--report <file>` | Also write everything to a new file for bug reports: the text, the JSON and the answers of the driver. It names the displays and graphics cards. |
 | `--dump <prefix>` | Save the raw answers as `<prefix>_<monitor>_<display>.bin` |
-| `--load <file>` | Print an answer saved by `--dump`, without contacting the driver |
+| `--load <file>` | Print answers saved by `--dump` or `--report`, without contacting the driver |
 | `--dry-run` | Resolve the displays but send nothing to the driver |
 
 ### How it works

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "Gpu.h"
+#include "Monitor.h"
 #include "Report.h"
 #include "WindowsMpo.h"
 
@@ -20,6 +21,8 @@ struct Result
   std::string error;                             // Empty if there is a report
   bool        hasReport = false;
   Report      report;
+  Buffer      answer;                            // Empty if there is none
+  monitor::Details details;
   WindowsMpo  windows;                           // What Windows reports
 };
 
@@ -155,6 +158,12 @@ inline std::string ToJson (const Run& run)
       s += "] },\n";
     }
     else s += "      \"windowsMpo\": null,\n";
+
+    const auto& fast = d.details.fastest;
+    if (fast.Rate () > 0) Append (s, "      \"fastestMode\": { \"width\": %u, \"height\": %u, \"refresh\": %u },\n", fast.width, fast.height, fast.refresh);
+    else                  s += "      \"fastestMode\": null,\n";
+    s += std::string ("      \"edidOverrides\": { \"driver\": ") + (d.details.driverOverride ? "true" : "false") + ", \"windows\": " +
+         (d.details.windowsOverride ? "true" : "false") + " },\n";
 
     if (! d.hasReport) { s += "      \"mpo\": null\n    }"; continue; }
 

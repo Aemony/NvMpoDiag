@@ -73,6 +73,9 @@ namespace watch
       if (! line.empty () && (offer || (b.planes > 1 ? ! SamePlanes (a, b) : refusal))) more = Summary (b);
     }
 
+    if (now.details.driverOverride != was.details.driverOverride || now.details.windowsOverride != was.details.windowsOverride)
+      Add (line, "EDID overrides changed, and may need a restart");
+
     const WindowsMpo &x = was.windows, &y = now.windows;
     if (x.known != y.known || x.planes != y.planes || x.caps != y.caps || x.rgb != y.rgb || x.yuv != y.yuv)
     {

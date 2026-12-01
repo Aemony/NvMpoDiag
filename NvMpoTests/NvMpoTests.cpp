@@ -4,7 +4,9 @@
 #include "../NvMpoConfig/MpoRegistry.h"
 #include "../NvMpoDiag/DriverFile.h"
 #include "../NvMpoDiag/Json.h"
+#include "../NvMpoDiag/Monitor.h"
 #include "../NvMpoDiag/Report.h"
+#include "../NvMpoDiag/ReportFile.h"
 #include "../NvMpoDiag/Watch.h"
 #include "../NvMpoDiag/WindowsMpo.h"
 
@@ -598,6 +600,150 @@ static void TestWatch (void)
 }
 
 // ---------------------------------------------------------------------------
+// Monitors
+// ---------------------------------------------------------------------------
+static void TestMonitor (void)
+{
+  const auto id = monitor::ParseId (L"GSM84CD");
+  CHECK (id && *id == (monitor::Id { 0x1E, 0x6D, 0xCD, 0x84 }));
+  CHECK (monitor::ParseId (L"gsm84cd") == id);
+  for (const wchar_t* bad : { L"", L"GSM84C", L"GSM84CD1", L"GS184CD", L"GSM84CG", L"GSM 4CD" }) CHECK (! monitor::ParseId (bad));
+
+  CHECK (monitor::DeviceKey (L"\\\\?\\DISPLAY#GSM84CD#5&32de&2&UID4352#{e6f0}") ==
+         L"SYSTEM\\CurrentControlSet\\Enum\\DISPLAY\\GSM84CD\\5&32de&2&UID4352\\Device Parameters");
+  for (const wchar_t* bad : { L"", L"\\\\?\\DISPLAY#", L"\\\\?\\DISPLAY#A", L"\\\\?\\DISPLAY#A#B", L"\\\\?\\DISPLAY##B#C", L"\\\\?\\DISPLAY#A##C",
+                              L"\\\\?\\PCI#A#B#C", L"\\\\?\\DISPLAY#..\\A#B#C", L"\\\\?\\DISPLAY#A#..\\B#C" }) CHECK (monitor::DeviceKey (bad).empty ());
+  CHECK (! monitor::HasWindowsOverride (L"\\\\?\\DISPLAY#NVM0000#x#y") && ! monitor::HasWindowsOverride (L""));
+  CHECK (monitor::FastestMode (L"nothing").Rate () == 0);
+
+  // Overrides of the driver
+  const std::wstring root = L"Software\\NvMpoTests_M" + std::to_wstring (GetCurrentProcessId ());
+  HKEY hKey = nullptr;
+  CHECK (RegCreateKeyExW (HKEY_CURRENT_USER, root.c_str (), 0, nullptr, REG_OPTION_VOLATILE, KEY_ALL_ACCESS, nullptr, &hKey, nullptr) == ERROR_SUCCESS);
+  if (! hKey) return;
+
+  const BYTE data [] = { 0x1E, 0x6D, 0xCD, 0x84, 0, 0 }, other [] = { 0x1E, 0x6D, 0xCD, 0x85, 0, 0 };
+  const std::vector <BYTE> big (10000, 0x1E);
+  CHECK (! monitor::HasDriverOverride (hKey, *id));
+  RegSetValueExW (hKey, L"A",                  0, REG_BINARY, data,  sizeof (data));
+  RegSetValueExW (hKey, L"Big",                0, REG_BINARY, big.data (), static_cast <DWORD> (big.size ()));
+  RegSetValueExW (hKey, L"OverrideEdidFlags0", 0, REG_BINARY, other, sizeof (other));
+  RegSetValueExW (hKey, L"OverrideEdidFlags1", 0, REG_BINARY, data,  3);
+  RegSetValueExW (hKey, L"OverrideEdidFlags2", 0, REG_DWORD,  data,  4);
+  CHECK (! monitor::HasDriverOverride (hKey, *id));
+  RegSetValueExW (hKey, L"OverrideEdidFlags3", 0, REG_BINARY, data,  sizeof (data));
+  CHECK (monitor::HasDriverOverride (hKey, *id));
+  RegCloseKey (hKey);
+  RegDeleteTreeW (HKEY_CURRENT_USER, root.c_str ());
+
+  // Text
+  Report r = Offer (1, 0, false);
+  r.reasons = kReasonGroup;
+  monitor::Details d;
+  CHECK (monitor::Summary (d, { 3840, 2160, 120 }, &r).empty ());
+  d.fastest = { 3840, 2160, 165 };
+  CHECK (Has (monitor::Summary (d, { 3840, 2160, 120 }, &r), "3840 x 2160 @ 165 Hz, which may need several outputs"));
+  CHECK (Has (monitor::Summary (d, { 3840, 2160, 165 }, &r), "which is in use"));
+  CHECK (monitor::Summary (d, { 3840, 2160, 120 }, nullptr).empty ());
+  r.reasons = 0x40;
+  CHECK (monitor::Summary (d, { 3840, 2160, 120 }, &r).empty ());
+  r.reasons = kReasonGroup; r.planes = 3;
+  CHECK (monitor::Summary (d, { 3840, 2160, 120 }, &r).empty ());
+  d.driverOverride = true;
+  std::string s = monitor::Summary (d, { }, nullptr);
+  CHECK (Has (s, "OverrideEdidFlags") && ! Has (s, "EDID_OVERRIDE") && Has (s, "removed before"));
+  d.driverOverride = false; d.windowsOverride = true;
+  s = monitor::Summary (d, { }, nullptr);
+  CHECK (! Has (s, "OverrideEdidFlags") && Has (s, "EDID_OVERRIDE"));
+
+  Run run;
+  Result res;
+  run.displays = { res };
+  CHECK (Has (ToJson (run), "\"fastestMode\": null") && Has (ToJson (run), "\"edidOverrides\": { \"driver\": false, \"windows\": false }"));
+  run.displays [0].details = d;
+  s = ToJson (run);
+  CHECK (Valid (s) && Has (s, "\"fastestMode\": { \"width\": 3840, \"height\": 2160, \"refresh\": 165 }") && Has (s, "\"windows\": true }"));
+
+  Run was = Watched (), now = was;
+  now.displays [0].details.driverOverride = true;
+  CHECK (Has (watch::Changes (was, now), "EDID overrides changed"));
+}
+
+// ---------------------------------------------------------------------------
+// Report files
+// ---------------------------------------------------------------------------
+static void TestReportFile (void)
+{
+  const Buffer          b = GoodAnswer ();
+  Buffer                c (NV_MPO_DIAG_SIZE, 0);
+  c.front () = 1; c.back () = 0xFE;
+  std::vector <Buffer>  out;
+
+  const std::string one = reportfile::FromAnswer ("D1", b), two = reportfile::FromAnswer ("D2", c);
+  std::string       all = std::string (reportfile::kHeader) + "\n\nText\n00000 zz\n\n--- JSON ---\n{\n}\n" + one + two;
+
+  CHECK (reportfile::IsReport (all) && ! reportfile::IsReport (one) && ! reportfile::IsReport (""));
+  CHECK (one.size () < 4000);
+  CHECK (reportfile::ToAnswers (all, out) && out.size () == 2 && out [0] == b && out [1] == c);
+
+  // Files can be changed on their way
+  std::string crlf;
+  for (char ch : all) { if (ch == '\n') crlf += '\r'; crlf += ch; }
+  out.clear ();
+  CHECK (reportfile::ToAnswers (crlf, out) && out.size () == 2 && out [0] == b && out [1] == c);
+  out.clear ();
+  CHECK (reportfile::ToAnswers (all.substr (0, all.size () - 1), out) && out.size () == 2 && out [1] == c);
+  out.clear ();
+  CHECK (reportfile::ToAnswers ("", out) && out.empty ());
+
+  const std::string head = std::string (reportfile::kAnswer) + std::to_string (NV_MPO_DIAG_SIZE) + " D ---\n";
+  auto Accepted = [&](const std::string& rows) { out.clear (); return reportfile::ToAnswers (head + rows, out); };
+  CHECK (Accepted ("") && out.size () == 1);
+  CHECK (Accepted ("00000 01\n") && out [0][0] == 1);
+  CHECK (Accepted ("0AAAE ff\n") && out [0].back () == 0xFF);
+  for (const char* bad : { "0AAAE FF00\n", "0AAAF 00\n", "FFFFFFFF 00\n", "FFFFFFFFF 00\n", "00000\n", "00000 \n", "00000 0\n", "00000 0G\n", "0000G 00\n", "-1 00\n", " 00\n",
+                           "00000 000000000000000000000000000000000000\n", "text\n" }) CHECK (! Accepted (bad));
+  out.clear ();
+  CHECK (! reportfile::ToAnswers (std::string (reportfile::kAnswer) + "4294967295 D ---\n", out));
+  std::string many;
+  for (size_t i = 0; i <= reportfile::kMaxAnswers; i++) many += head;
+  out.clear ();
+  CHECK (! reportfile::ToAnswers (many, out));
+}
+
+// ---------------------------------------------------------------------------
+// Backups
+// ---------------------------------------------------------------------------
+static void TestBackup (void)
+{
+  CHECK (mpo::BackupPath (L"PCI\\VEN_10DE&DEV_2684\\4&1") == L"SOFTWARE\\NvMpoConfig.Backup\\PCI#VEN_10DE&DEV_2684#4&1");
+
+  const std::wstring root = L"Software\\NvMpoTests_B" + std::to_wstring (GetCurrentProcessId ()), path = root + L"\\X";
+  const HKEY         cu   = HKEY_CURRENT_USER;
+  mpo::Values        a, b, v;
+  a.control = 2; a.maxPlanes = 4;
+  b.control = 3; b.userControl = 0xD;
+
+  CHECK (! mpo::ReadBackup (cu, path, v) && mpo::DeleteBackup (cu, path) == ERROR_SUCCESS);
+  CHECK (mpo::KeepBackup (cu, path, a) == ERROR_SUCCESS && mpo::ReadBackup (cu, path, v) && v == a);
+  CHECK (mpo::KeepBackup (cu, path, b) == ERROR_SUCCESS && mpo::ReadBackup (cu, path, v) && v == a); // Only the first one is kept
+
+  // One that was not completed does not count, and is replaced
+  HKEY hKey = nullptr;
+  CHECK (RegOpenKeyExW (cu, path.c_str (), 0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS);
+  if (hKey) { RegDeleteValueW (hKey, mpo::kComplete); RegCloseKey (hKey); }
+  CHECK (! mpo::ReadBackup (cu, path, v));
+  CHECK (mpo::KeepBackup (cu, path, b) == ERROR_SUCCESS && mpo::ReadBackup (cu, path, v) && v == b);
+
+  // That there were no values is worth keeping as well
+  CHECK (mpo::DeleteBackup (cu, path) == ERROR_SUCCESS && ! mpo::ReadBackup (cu, path, v));
+  CHECK (mpo::KeepBackup (cu, path, mpo::Values { }) == ERROR_SUCCESS);
+  v = b;
+  CHECK (mpo::ReadBackup (cu, path, v) && v == mpo::Values { });
+  CHECK (RegDeleteTreeW (cu, root.c_str ()) == ERROR_SUCCESS);
+}
+
+// ---------------------------------------------------------------------------
 // Driver files, using made up ones
 // ---------------------------------------------------------------------------
 static const driver::Expectation kWant = { NV_ESC_MPO_DIAG, NV_MPO_DIAG_SIZE, NV_MPO_DIAG_VER };
@@ -865,6 +1011,9 @@ int main (void)
   TestJson         ();
   TestWindowsMpo   ();
   TestWatch        ();
+  TestMonitor      ();
+  TestReportFile   ();
+  TestBackup       ();
   TestDriverFile   ();
   TestRegistry     ();
   TestAdapter      ();

@@ -150,6 +150,51 @@ namespace mpo
     return ReadBaseline (hRoot, path, adapterId, baseline) && baseline != current;
   }
 
+  // Key with the values from before the first change. It is not below the volatile key, which cannot have such children.
+  //   Keyed by the device, as the index of its driver key can change.
+  inline std::wstring BackupPath (const std::wstring& deviceInstance)
+  {
+    std::wstring name = deviceInstance;
+    for (auto& c : name) if (c == L'\\') c = L'#';
+    return L"SOFTWARE\\NvMpoConfig.Backup\\" + name;
+  }
+
+  constexpr wchar_t kComplete [] = L"Complete";
+
+  inline bool ReadBackup (HKEY hRoot, const std::wstring& path, Values& out)
+  {
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW (hRoot, path.c_str (), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS) return false;
+
+    std::optional <uint32_t> complete;
+    const bool ok = ReadDword (hKey, kComplete, complete) == ERROR_SUCCESS && complete.value_or (0) == 1 && Read (hKey, out) == ERROR_SUCCESS;
+    RegCloseKey (hKey);
+    return ok;
+  }
+
+  // Does nothing if there is a backup already
+  inline LSTATUS KeepBackup (HKEY hRoot, const std::wstring& path, const Values& values)
+  {
+    Values existing;
+    if (ReadBackup (hRoot, path, existing)) return ERROR_SUCCESS;
+
+    HKEY    hKey = nullptr;
+    LSTATUS st   = RegCreateKeyExW (hRoot, path.c_str (), 0, nullptr, 0, KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &hKey, nullptr);
+    if (st != ERROR_SUCCESS) return st;
+
+    st = WriteDword (hKey, kComplete, std::nullopt);
+    if (st == ERROR_SUCCESS) st = Write (hKey, values);
+    if (st == ERROR_SUCCESS) st = WriteDword (hKey, kComplete, 1); // Comes last, so that a backup is never in part
+    RegCloseKey (hKey);
+    return st;
+  }
+
+  inline LSTATUS DeleteBackup (HKEY hRoot, const std::wstring& path)
+  {
+    const LSTATUS st = RegDeleteKeyExW (hRoot, path.c_str (), KEY_WOW64_64KEY, 0);
+    return (st == ERROR_FILE_NOT_FOUND) ? ERROR_SUCCESS : st;
+  }
+
   // What the driver makes of a combination of values
   inline std::wstring Describe (const Values& v)
   {

@@ -44,10 +44,13 @@
   <ItemGroup>
     <ClCompile Include="NvMpoDiag.cpp" />
     <ClInclude Include="..\Common\Adapter.h" />
+    <ClInclude Include="..\Common\WindowsSettings.h" />
     <ClInclude Include="DriverFile.h" />
     <ClInclude Include="Gpu.h" />
     <ClInclude Include="Json.h" />
+    <ClInclude Include="Monitor.h" />
     <ClInclude Include="Report.h" />
+    <ClInclude Include="ReportFile.h" />
     <ClInclude Include="Watch.h" />
     <ClInclude Include="WindowsMpo.h" />
     <ResourceCompile Include="NvMpoDiag.rc" />

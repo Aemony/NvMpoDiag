@@ -15,8 +15,11 @@
 #define IDC_EFFECT        1040
 #define IDC_RAW           1041
 #define IDC_STATUS        1042
+#define IDC_WINDOWS       1043
 #define IDC_APPLY         1050
 #define IDC_RESET         1051
+#define IDC_RESTORE       1052
+#define IDC_RESTART       1053
 
 #define IDC_PRESET_SPLIT  1060
 #define IDC_PRESET_SHARE  1061
