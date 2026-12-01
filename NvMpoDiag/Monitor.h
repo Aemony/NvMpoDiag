@@ -128,7 +128,8 @@ namespace monitor
     if (d.driverOverride)  s += "  The NVIDIA driver is set to change the EDID of this display (OverrideEdidFlags)\n";
     if (d.windowsOverride) s += "  Windows is set to replace the EDID of this display (EDID_OVERRIDE)\n";
     if (d.driverOverride || d.windowsOverride)
-      s += "    This may have to be removed before settings of the display that change its modes.\n";
+      s += "    Remove this before changing a setting on the display that adds or removes\n"
+           "    modes, such as a display's OC mode.\n";
     return s;
   }
 }

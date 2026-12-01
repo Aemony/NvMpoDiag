@@ -651,7 +651,7 @@ static void TestMonitor (void)
   CHECK (monitor::Summary (d, { 3840, 2160, 120 }, &r).empty ());
   d.driverOverride = true;
   std::string s = monitor::Summary (d, { }, nullptr);
-  CHECK (Has (s, "OverrideEdidFlags") && ! Has (s, "EDID_OVERRIDE") && Has (s, "removed before"));
+  CHECK (Has (s, "OverrideEdidFlags") && ! Has (s, "EDID_OVERRIDE") && Has (s, "Remove this before"));
   d.driverOverride = false; d.windowsOverride = true;
   s = monitor::Summary (d, { }, nullptr);
   CHECK (! Has (s, "OverrideEdidFlags") && Has (s, "EDID_OVERRIDE"));
