@@ -5,6 +5,7 @@
 #include "../NvMpoDiag/DriverFile.h"
 #include "../NvMpoDiag/Json.h"
 #include "../NvMpoDiag/Report.h"
+#include "../NvMpoDiag/WindowsMpo.h"
 
 #pragma comment (lib, "advapi32.lib")
 #pragma comment (lib, "user32.lib")
@@ -279,7 +280,11 @@ struct Validator
     const size_t start = i;
     if (s [i] == '-') i++;
     while (i < s.size () && isdigit (static_cast <unsigned char> (s [i]))) i++;
-    return i > start && isdigit (static_cast <unsigned char> (s [i - 1]));
+    if (i == start || ! isdigit (static_cast <unsigned char> (s [i - 1]))) return false;
+    if (i >= s.size () || s [i] != '.') return true;
+    const size_t fraction = ++i;
+    while (i < s.size () && isdigit (static_cast <unsigned char> (s [i]))) i++;
+    return i > fraction;
   }
 
   bool All (void) { const bool ok = Value (); Space (); return ok && i == s.size (); }
@@ -343,6 +348,98 @@ static void TestJson (void)
   run.displays [0].report.flip.clear ();
   s = ToJson (run);
   CHECK (Valid (s) && Has (s, "\"available\": false") && Has (s, "\"code\": 17") && Has (s, "\"code\": 19") && Has (s, "\"planes\": []"));
+}
+
+// ---------------------------------------------------------------------------
+// What Windows reports
+// ---------------------------------------------------------------------------
+static WindowsMpo Reported (uint32_t planes, uint32_t rgb, uint32_t yuv, uint32_t caps)
+{
+  WindowsMpo w;
+  w.known = true; w.planes = planes; w.rgb = rgb; w.yuv = yuv; w.caps = caps; w.stretch = 10.0f; w.shrink = 0.5f;
+  return w;
+}
+
+static std::string Names (const WindowsMpo& w)
+{
+  std::string s;
+  for (const char* name : CapNames (w)) { s += s.empty () ? "" : ","; s += name; }
+  return s;
+}
+
+static void TestWindowsMpo (void)
+{
+  // dxdiag's line for an RTX 4090, except for HDR, which is not one of these capabilities
+  CHECK (Names (Reported (3, 2, 2, 0x3F0)) == "RGB,YUV,BILINEAR,HIGH_FILTER,STRETCH_YUV,STRETCH_RGB,SHARED,IMMEDIATE");
+
+  // The thresholds of DXGI differ
+  CHECK (Names (Reported (3, 1, 1, 0x030)) == "YUV,STRETCH_YUV");
+  CHECK (Names (Reported (3, 2, 0, 0x030)) == "RGB,STRETCH_RGB");
+  CHECK (Names (Reported (3, 1, 0, 0x030)).empty () && Names (Reported (1, 0, 0, 0)).empty ());
+  CHECK (Names (Reported (3, 2, 1, 0x000)) == "RGB,YUV");
+  CHECK (Names (Reported (3, 0, 0, 0xC0F)) == "ROTATION,ROTATION_WITHOUT_INDEPENDENT_FLIP,VERTICAL_FLIP,HORIZONTAL_FLIP,PLANE0_FOR_VIRTUAL_MODE_ONLY,MPO3");
+
+  // Compared with the driver
+  const Report three = Offer (3, 2), one = Offer (1, 0, false, 8);
+  std::string s = Summary (Reported (3, 2, 2, 0x3F0), &three, false);
+  CHECK (Has (s, "reports 3 planes, scaled 0.500x to 10.000x") && Has (s, "    RGB, YUV, ") && ! Has (s, "driver") && ! Has (s, "Raw"));
+  CHECK (! Has (Summary (Reported (3, 2, 2, 0), nullptr, false), "driver"));
+  CHECK (Has (Summary (Reported (3, 0, 0, 0), nullptr, false), "No capabilities"));
+  CHECK (Has (Summary (Reported (2, 2, 2, 0), &three, false), "not what the driver offers"));
+  CHECK (Has (Summary (Reported (1, 0, 0, 0), &three, false), "turned off in Windows"));
+  CHECK (Has (Summary (Reported (0, 0, 0, 0), &three, false), "turned off in Windows"));
+  CHECK (Has (Summary (Reported (3, 2, 2, 0), &one,   false), "does not offer MPO"));
+  s = Summary (Reported (1, 0, 0, 0), &one, false);
+  CHECK (Has (s, "reports no MPO") && ! Has (s, "driver"));
+  CHECK (! Has (Summary (Reported (0, 0, 0, 0), &one, false), "driver")); // 0 and 1 both mean none
+  CHECK (Has (Summary (WindowsMpo { }, &three, true), "did not report") && ! Has (Summary (WindowsMpo { }, &three, true), "turned off"));
+
+  // The counts are only explained if they are what is expected
+  const Report unknown = Offer (3, 2, true, 8, false);
+  CHECK (  Has (Summary (Reported (3, 2, 2, 0x100), &three,   true), "planes beyond the first"));
+  CHECK (! Has (Summary (Reported (3, 3, 2, 0x100), &three,   true), "planes beyond the first"));
+  CHECK (! Has (Summary (Reported (3, 2, 3, 0x100), &three,   true), "planes beyond the first"));
+  CHECK (! Has (Summary (Reported (3, 2, 2, 0x000), &three,   true), "planes beyond the first"));
+  CHECK (! Has (Summary (Reported (3, 0, 0, 0x100), &unknown, true), "planes beyond the first"));
+  CHECK (Has (Summary (Reported (3, 2, 1, 0x100), nullptr, true), "3 planes, 2 RGB, 1 YUV, capabilities 0x00000100"));
+
+  // Settings
+  WindowsSettings set;
+  CHECK (! set.MpoOff () && SettingsText (set, std::nullopt).empty () && SettingsText (set, 1).empty () && SettingsText (set, 2).empty ());
+  CHECK (Has (SettingsText (set, 0), "displays are turned off"));
+  set.disableOverlays = 0; set.overlayTestMode = 0;
+  CHECK (! set.MpoOff () && SettingsText (set, 1).empty ());
+  set.disableOverlays = 1;
+  CHECK (set.MpoOff () && set.KernelOff () && ! set.DwmOff () && Has (SettingsText (set, 1), "DisableOverlays is 1") && ! Has (SettingsText (set, 1), "OverlayTestMode"));
+  set.disableOverlays.reset ();
+  for (uint32_t v : { 5u, 7u, 0x15u }) { set.overlayTestMode = v; CHECK (set.DwmOff () && set.MpoOff () && ! set.KernelOff () && Has (SettingsText (set, 1), "turned off in Windows")); }
+  for (uint32_t v : { 1u, 2u, 4u })    { set.overlayTestMode = v; CHECK (! set.MpoOff () && Has (SettingsText (set, 1), "may affect MPO")); }
+
+  CHECK (! ReadDword (HKEY_CURRENT_USER, L"Software\\NvMpoTests_DoesNotExist", L"x"));
+  CHECK (! QueryWindowsMpo (0, 0).known);
+  const auto power = DisplayPowerState ();
+  CHECK (! power || *power <= 2);
+
+  // JSON
+  Run run;
+  CHECK (Has (ToJson (run), "\"windowsSettings\": null") && Has (ToJson (run), "\"displaysOff\": null"));
+
+  Result res;
+  res.windows      = Reported (3, 2, 2, 0x110);
+  run.displays     = { res, Result { } };
+  run.hasSettings  = true;
+  run.settings     = { std::nullopt, 5 };
+  run.displayPower = 0;
+  s = ToJson (run);
+  CHECK (Valid (s) && Has (s, "\"windowsSettings\": { \"disableOverlays\": null, \"overlayTestMode\": 5, \"mpoTurnedOff\": true }") && Has (s, "\"displaysOff\": true"));
+  CHECK (Has (s, "\"windowsMpo\": { \"maxPlanes\": 3, \"maxRgbPlanes\": 2, \"maxYuvPlanes\": 2, \"maxStretch\": 10.000, \"maxShrink\": 0.500, "
+                 "\"capabilityBits\": 272, \"capabilities\": [\"RGB\", \"YUV\", \"STRETCH_RGB\", \"SHARED\"] }") && Has (s, "\"windowsMpo\": null"));
+
+  run.displays [0].windows.stretch = INFINITY;
+  run.displays [0].windows.rgb = run.displays [0].windows.yuv = run.displays [0].windows.caps = 0;
+  run.displayPower = 2;
+  s = ToJson (run);
+  CHECK (Valid (s) && Has (s, "\"maxStretch\": null") && Has (s, "\"capabilities\": []") && Has (s, "\"displaysOff\": false"));
 }
 
 // ---------------------------------------------------------------------------
@@ -611,6 +708,7 @@ int main (void)
   TestText         ();
   TestGpu          ();
   TestJson         ();
+  TestWindowsMpo   ();
   TestDriverFile   ();
   TestRegistry     ();
   TestAdapter      ();

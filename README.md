@@ -35,6 +35,12 @@ Windows build, and for each display:
 - why MPO is refused, where the driver exports a reason
 - how many outputs (display heads) the driver uses for the display
 - the planes used in the last flip, with their rectangles
+- what Windows reports: the number of planes, how far they can be scaled, and their capabilities,
+  with the names that dxdiag uses
+
+It points out if Windows and the driver disagree, if a setting of Windows turns MPO off
+(`DisableOverlays`, `OverlayTestMode`), and if the displays are turned off to save power, as Windows
+then may not report MPO. What Windows reports is also printed for drivers that cannot be asked.
 
 For each graphics card, it prints the hardware scanout planes, and how many of them are assigned
 to displays for MPO. The driver only assigns planes with a scaler to displays with MPO, including
@@ -56,6 +62,10 @@ that are printed too, as those are likely in effect.
 It sends an undocumented, driver-private `D3DKMTEscape`, command `0x06000013`, keyed on the
 display's VidPn target id. The format comes from static analysis of `nvlddmkm.sys` 621.35.
 
+Windows' part comes from `D3DKMTGetMultiPlaneOverlayCaps`. It also has counts of RGB and YUV planes,
+which `--verbose` prints. NVIDIA 621.35 has no separate planes for the two. It reports the planes
+beyond the first of each display for both, summed over all displays of the card.
+
 ### Limitations
 
 - **Driver versions:** only 621.35 has been verified. Before anything is sent, the running
@@ -64,4 +74,5 @@ display's VidPn target id. The format comes from static analysis of `nvlddmkm.sy
   against what Windows reports. A layout change that passes all of that would go unnoticed.
 - **Reasons:** only code `0x11` has been confirmed on real hardware. The other descriptions
   are interpretations of driver code, and some reasons are never exported.
+- **Capabilities:** `MPO3` is likely what dxdiag lists as `HDR (MPO3)`. Overlay formats are not printed.
 - **Risk:** it is an undocumented kernel interface. Use it at your own risk.

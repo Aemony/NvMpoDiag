@@ -11,6 +11,7 @@
 #include "Json.h"
 #include "Report.h"
 #include "Version.h"
+#include "WindowsMpo.h"
 
 #include <conio.h>
 #include <cstdint>
@@ -302,17 +303,10 @@ static void ReadRegistry (adapter::Handle hAdapter, uint64_t adapterId, Gpu& out
     out.restartPending = mpo::ReadBaseline (HKEY_LOCAL_MACHINE, mpo::BaselinePath (path), adapterId, out.inEffect) && out.inEffect != out.registry;
 }
 
-// Returns true if all displays were answered for
-static bool AskDriver (const Options& o, Run& run)
+// Returns true if the driver can be asked. Otherwise the reason is the error of the run.
+static bool CanAsk (const Options& o, Run& run, uint32_t ver)
 {
-  if (! NvInit ()) { run.error = "NVAPI is unavailable."; return false; }
-
-  const uint32_t ver = NvDriverVersion ();
-  run.verified       = (ver == NV_VERIFIED_DRIVER);
-  Append (run.driver, "%u.%02u", ver / 100, ver % 100);
-  run.windows = WindowsBuild ();
-  Say (o, "NvMpoDiag " NVMPO_VERSION_STRING "\nNVIDIA driver " + run.driver + "\n" +
-          (run.windows.empty () ? "" : "Windows build " + run.windows + "\n"));
+  if (ver == 0) { run.error = "NVAPI is unavailable."; return false; }
 
   // Nothing is sent to a driver whose file does not show that it has the command
   std::string why;
@@ -331,6 +325,26 @@ static bool AskDriver (const Options& o, Run& run)
   Say (o, note);
 
   if (! o.dry && ! IsElevated ()) { run.error = "The driver only answers elevated processes. Run as administrator."; return false; }
+  return true;
+}
+
+// Returns true if all displays were answered for. What Windows reports is included for drivers that cannot be asked as well.
+static bool AskDriver (const Options& o, Run& run)
+{
+  const uint32_t ver = NvInit () ? NvDriverVersion () : 0;
+  run.verified       = (ver == NV_VERIFIED_DRIVER);
+  if (ver != 0) Append (run.driver, "%u.%02u", ver / 100, ver % 100);
+  run.windows = WindowsBuild ();
+  Say (o, "NvMpoDiag " NVMPO_VERSION_STRING "\nNVIDIA driver " + (run.driver.empty () ? "unknown" : run.driver) + "\n" +
+          (run.windows.empty () ? "" : "Windows build " + run.windows + "\n"));
+
+  const bool ask   = CanAsk (o, run, ver);
+  run.hasSettings  = true;
+  run.settings     = ReadWindowsSettings ();
+  run.displayPower = DisplayPowerState ();
+
+  const std::string state = SettingsText (run.settings, run.displayPower);
+  if (! state.empty ()) Say (o, "\n" + state);
 
   HMODULE hGdi = LoadLibraryExW (L"gdi32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (! hGdi) { run.error = "D3DKMT is unavailable."; return false; }
@@ -340,7 +354,7 @@ static bool AskDriver (const Options& o, Run& run)
   auto pEsc   = reinterpret_cast <KMTEscape_pfn>       (GetProcAddress (hGdi, "D3DKMTEscape"));
   if (! pOpen || ! pClose || ! pEsc) { run.error = "D3DKMT is unavailable."; return false; }
 
-  bool               allOk = true;
+  bool               allOk = ask;
   std::vector <LUID> adapters; // Same order as run.gpus
   bool               orphan = false;
 
@@ -362,7 +376,7 @@ static bool AskDriver (const Options& o, Run& run)
     res.refresh = mode.dmDisplayFrequency;
     res.target  = target.id;
 
-    std::string text;
+    std::string text, windows;
     Append (text, "\n%s (%s, %s), %u x %u @ %u Hz\n", res.name.c_str (), res.monitor.c_str (), res.device.c_str (), res.width, res.height, res.refresh);
 
     KMT_OPENADAPTERFROMGDIDISPLAYNAME open = { };
@@ -373,7 +387,8 @@ static bool AskDriver (const Options& o, Run& run)
     else if ((st = pOpen (&open)) != 0) Append (res.error, "Opening the adapter failed: 0x%08lX", st);
     else
     {
-      res.source = open.VidPnSourceId;
+      res.source  = open.VidPnSourceId;
+      res.windows = QueryWindowsMpo (open.hAdapter, open.VidPnSourceId);
 
       size_t gpu = 0;
       while (gpu < adapters.size () && memcmp (&adapters [gpu], &open.AdapterLuid, sizeof (LUID)) != 0) gpu++;
@@ -386,7 +401,8 @@ static bool AskDriver (const Options& o, Run& run)
       res.gpu = static_cast <int> (gpu);
       if (o.verbose || o.dry) Append (text, "  VidPn source %u, target 0x%08X\n", res.source, res.target);
 
-      if (! o.dry)
+      if (! ask) res.error = "The driver could not be asked.";
+      else if (! o.dry)
       {
         Buffer     buf = MakeRequest (target.id);
         KMT_ESCAPE esc = { };
@@ -428,11 +444,14 @@ static bool AskDriver (const Options& o, Run& run)
       if (res.hasReport) run.gpus [gpu].Add (res.report);
       else               run.gpus [gpu].complete = false;
 
+      windows = Summary (res.windows, res.hasReport ? &res.report : nullptr, o.verbose);
+
       KMT_CLOSEADAPTER close = { open.hAdapter };
       pClose (&close);
     }
 
     if (! res.error.empty ()) { text += "  " + res.error + "\n"; allOk = false; }
+    text += windows;
     orphan |= (res.gpu < 0);
     Say (o, text);
     run.displays.push_back (res);
@@ -444,7 +463,8 @@ static bool AskDriver (const Options& o, Run& run)
     Say (o, Summary (gpu));
   }
 
-  if (run.displays.empty ()) { run.error = "No active displays found on an NVIDIA GPU."; return false; }
+  if (run.displays.empty () && run.error.empty ()) run.error = "No active displays found on an NVIDIA GPU.";
+  if (run.displays.empty ()) return false;
   return allOk;
 }
 
@@ -477,7 +497,7 @@ int wmain (int argc, wchar_t** argv)
 
   if (! o.json)
   {
-    if (! run.error.empty ()) Say (o, run.error + "\n");
+    if (! run.error.empty ()) Say (o, (run.displays.empty () ? "" : "\n") + run.error + "\n");
     return ok ? 0 : 1;
   }
 

@@ -48,6 +48,7 @@
     <ClInclude Include="Gpu.h" />
     <ClInclude Include="Json.h" />
     <ClInclude Include="Report.h" />
+    <ClInclude Include="WindowsMpo.h" />
     <ResourceCompile Include="NvMpoDiag.rc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

@@ -6,6 +6,7 @@
 
 #include "Gpu.h"
 #include "Report.h"
+#include "WindowsMpo.h"
 
 constexpr int kJsonFormat = 1;
 
@@ -19,6 +20,7 @@ struct Result
   std::string error;                             // Empty if there is a report
   bool        hasReport = false;
   Report      report;
+  WindowsMpo  windows;                           // What Windows reports
 };
 
 struct Run
@@ -27,7 +29,10 @@ struct Run
   std::string          driver;
   std::string          windows;                  // Build number
   bool                 verified = false;
-  std::string          error;                    // Set if no display could be asked about
+  std::string          error;                    // Set if the driver could not be asked
+  bool                 hasSettings = false;      // The settings and power state were looked at
+  WindowsSettings      settings;
+  std::optional <uint32_t> displayPower;         // 0 = off, 1 = on, 2 = dimmed
   std::vector <Gpu>    gpus;
   std::vector <Result> displays;
 };
@@ -81,9 +86,19 @@ inline std::string ToJson (const Run& run)
   s += "  \"windows\": "  + (run.windows.empty () ? std::string ("null") : JsonString (run.windows)) + ",\n";
   s += std::string ("  \"verified\": ") + (run.verified ? "true" : "false") + ",\n";
   s += "  \"error\": "    + JsonError (run.error) + ",\n";
-  s += "  \"gpus\": [";
 
   auto Number = [](bool known, uint32_t n) { return known ? std::to_string (n) : std::string ("null"); };
+
+  if (run.hasSettings)
+  {
+    s += "  \"windowsSettings\": { \"disableOverlays\": " + Number (run.settings.disableOverlays.has_value (), run.settings.disableOverlays.value_or (0)) +
+         ", \"overlayTestMode\": " + Number (run.settings.overlayTestMode.has_value (), run.settings.overlayTestMode.value_or (0)) +
+         ", \"mpoTurnedOff\": " + (run.settings.MpoOff () ? "true" : "false") + " },\n";
+    s += std::string ("  \"displaysOff\": ") + (! run.displayPower ? "null" : *run.displayPower == 0 ? "true" : "false") + ",\n";
+  }
+  else s += "  \"windowsSettings\": null,\n  \"displaysOff\": null,\n";
+
+  s += "  \"gpus\": [";
 
   for (size_t i = 0; i < run.gpus.size (); i++)
   {
@@ -128,6 +143,18 @@ inline std::string ToJson (const Run& run)
     Append (s, "      \"source\": %u,\n      \"target\": %u,\n", d.source, d.target);
     Append (s, "      \"mode\": { \"width\": %u, \"height\": %u, \"refresh\": %u },\n", d.width, d.height, d.refresh);
     s += "      \"error\": " + JsonError (d.error) + ",\n";
+
+    if (const WindowsMpo& w = d.windows; w.known)
+    {
+      auto Factor = [&](float f) { std::string out; if (std::isfinite (f)) Append (out, "%.3f", f); else out = "null"; return out; };
+      Append (s, "      \"windowsMpo\": { \"maxPlanes\": %u, \"maxRgbPlanes\": %u, \"maxYuvPlanes\": %u, ", w.planes, w.rgb, w.yuv);
+      s += "\"maxStretch\": " + Factor (w.stretch) + ", \"maxShrink\": " + Factor (w.shrink);
+      Append (s, ", \"capabilityBits\": %u, \"capabilities\": [", w.caps);
+      bool sep = false;
+      for (const char* name : CapNames (w)) { s += (sep ? ", " : "") + JsonString (name); sep = true; }
+      s += "] },\n";
+    }
+    else s += "      \"windowsMpo\": null,\n";
 
     if (! d.hasReport) { s += "      \"mpo\": null\n    }"; continue; }
 
