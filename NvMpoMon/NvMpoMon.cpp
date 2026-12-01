@@ -178,8 +178,9 @@ static bool Live (const QueryOptions& options, const Run& run, Session& session,
     SYSTEMTIME  t = { };
     std::string title;
     GetLocalTime (&t);
-    Append (title, "[%02u:%02u:%02u] NVIDIA driver %s%s, Ctrl+C stops", t.wHour, t.wMinute, t.wSecond, run.driver.empty () ? "unknown" : run.driver.c_str (),
-            session.ask && ! run.verified ? " (not verified, may be wrong)" : "");
+    Append (title, "[%02u:%02u:%02u] ", t.wHour, t.wMinute, t.wSecond);
+    if (! run.driver.empty ()) title += "NVIDIA driver " + run.driver + (session.ask && ! run.verified ? " (not verified, may be wrong), " : ", ");
+    title += "Ctrl+C stops";
     lines = live::View (now, title, names.note);
 
     CONSOLE_SCREEN_BUFFER_INFO info = { };
@@ -217,7 +218,7 @@ int wmain (int argc, wchar_t** argv)
   DWORD mode = 0;
   if (elevate && ! IsElevated () && GetConsoleMode (GetStdHandle (STD_OUTPUT_HANDLE), &mode))
   {
-    printf ("Asking for administrator rights, which the driver requires . . .\n");
+    printf ("Asking for administrator rights, which the driver and events of Windows require . . .\n");
     if (StartElevated (watch, lookUp)) { pause.enabled = false; return 0; }
     printf ("Continuing without them.\n\n");
   }
@@ -226,6 +227,7 @@ int wmain (int argc, wchar_t** argv)
   SetConsoleOutputCP (CP_UTF8);
 
   QueryOptions o;
+  o.all = true;
   Run          run;
   Session      session;
   run.version = NVMPO_VERSION_STRING;

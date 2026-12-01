@@ -625,8 +625,23 @@ static void TestProcesses (void)
   processes::Annotate (now,  t);
   std::string s;
   for (const auto& l : live::View (now, "T")) s += l + "\n";
-  CHECK (Has (s, "T\nPlanes are from events") && Has (s, "@ 120 Hz: 2 planes seen, Windows offers 3\n  No.\n    Plane 0: 3840 x 2160 at (0, 0), dwm.exe (1)\n"
+  CHECK (Has (s, "T\nPlanes that are seen come from events") && Has (s, "@ 120 Hz: 2 planes seen, Windows offers 3\n  No.\n    Plane 0: 3840 x 2160 at (0, 0), dwm.exe (1)\n"
                  "    Plane 1: 640 x 360 at (300, 300), scaled to 1280 x 720 (2.00x), game.exe (2)\n"));
+
+  // What Windows offers
+  auto Line = [](const Run& r) { for (const auto& l : live::View (r, "T")) if (Has (l, "LG (D1)")) return l; return std::string (); };
+  CHECK (Has (Line (none), "Hz: 0 planes seen, Windows offers 3"));
+  Run other = now;
+  other.displays [0].windows.planes = 1;
+  CHECK (Has (Line (other), "Hz: 2 planes seen, Windows offers no MPO"));
+  other.displays [0].events.clear ();
+  CHECK (Has (Line (other), "Hz: Windows offers no MPO"));
+  CHECK (live::View (other, "T") [1].empty ()); // No note about planes
+  other.displays [0].windows.known = false;
+  CHECK (Has (Line (other), "Hz: 0 planes seen") && ! Has (Line (other), "Windows"));
+  other = now;
+  other.displays [0].hasEvents = false;
+  CHECK (Has (Line (other), "Hz: Windows offers 3"));
 
   s = watch::Changes (none, now);
   CHECK (Has (s, ": 2 planes seen (was 0)\n    Plane 0: ") && Has (s, "game.exe (2)\n"));

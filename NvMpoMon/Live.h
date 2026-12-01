@@ -42,6 +42,12 @@ namespace live
     return s;
   }
 
+  // Whether planes of events are counted. Without MPO, there may be no events.
+  inline bool CountsEvents (const Result& d)
+  {
+    return ! d.hasReport && d.hasEvents && (! d.windows.known || d.windows.planes > 1 || ! d.events.empty ());
+  }
+
   // The note is optional
   inline Lines View (const Run& run, const std::string& title, const std::string& note = "")
   {
@@ -50,7 +56,7 @@ namespace live
     AddLines (out, SettingsText (run.settings, run.displayPower));
     if (! run.error.empty ()) out.push_back (run.error);
     for (const auto& d : run.displays)
-      if (d.hasEvents) { out.push_back ("Planes are from events of Windows instead. Those with a still image may be missing."); break; }
+      if (CountsEvents (d)) { out.push_back ("Planes that are seen come from events of Windows. Those with a still image may be missing."); break; }
 
     for (const auto& d : run.displays)
     {
@@ -58,10 +64,13 @@ namespace live
       Append (s, "%s (%s), %u x %u @ %u Hz", d.name.c_str (), d.device.c_str (), d.width, d.height, d.refresh);
 
       if (d.hasReport && d.report.planes > 1) Append (s, ": %u of %u planes in use", d.report.visible, d.report.planes);
-      if (d.hasEvents)
+      if (! d.hasReport)
       {
-        Append (s, ": %zu plane%s seen", d.events.size (), d.events.size () == 1 ? "" : "s");
-        if (d.windows.known) Append (s, ", Windows offers %u", d.windows.planes);
+        const bool count = CountsEvents (d);
+        if (count) Append (s, ": %zu plane%s seen", d.events.size (), d.events.size () == 1 ? "" : "s");
+
+        if (d.windows.known && d.windows.planes > 1) Append (s, "%s Windows offers %u", count ? "," : ":", d.windows.planes);
+        else if (d.windows.known)                    Append (s, "%s Windows offers no MPO", count ? "," : ":");
       }
       out.push_back ("");
       out.push_back (s);

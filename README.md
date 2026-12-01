@@ -1,7 +1,7 @@
 # NvMpoDiag
 
 Three small tools for Multi-Plane Overlays (MPO) on NVIDIA graphics cards. All of them ask for
-administrator rights, but NvMpoMon also works without.
+administrator rights, but NvMpoMon also works without, and shows displays of other graphics cards.
 
 - **NvMpoDiag** shows why the display driver does or does not offer MPO on each display.
 - **NvMpoMon** shows the planes that displays use while it is running.
@@ -93,6 +93,7 @@ if displays are connected to several graphics cards. `--no-names` does not use t
 If the driver cannot be asked, as it is not supported or administrator rights were declined, the planes come from
 the events as well. Without administrator rights, those require membership of the Performance Log Users group.
 They then are those that Windows was seen to use, so planes with a still image are missing until they change.
+That is all there is for other graphics cards, in addition to the number of planes that Windows offers.
 
 NvMpoMon opens a new window if it is started without administrator rights and they are granted. `--no-elevate` does
 not ask for them, and neither does it if the output is redirected.

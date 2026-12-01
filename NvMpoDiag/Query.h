@@ -152,9 +152,10 @@ inline std::string WindowsBuild (void)
   return out;
 }
 
-struct Display { std::wstring gdi, monitor, gpu; };
+struct Display { std::wstring gdi, monitor, gpu; bool nvidia; };
 
-inline std::vector <Display> NvidiaDisplays (void)
+// Of NVIDIA, or of all graphics cards
+inline std::vector <Display> ActiveDisplays (bool all)
 {
   std::vector <Display> out;
 
@@ -163,7 +164,9 @@ inline std::vector <Display> NvidiaDisplays (void)
     dd.cb = sizeof (dd);
     if (! EnumDisplayDevicesW (nullptr, i, &dd, 0)) break;
     if (! (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) continue;
-    if (! wcsstr (dd.DeviceID, L"VEN_10DE"))                    continue;
+
+    const bool nvidia = (wcsstr (dd.DeviceID, L"VEN_10DE") != nullptr);
+    if (! nvidia && ! all) continue;
 
     DISPLAY_DEVICEW mon = { };
     mon.cb = sizeof (mon);
@@ -175,7 +178,7 @@ inline std::vector <Display> NvidiaDisplays (void)
       const size_t b = id.find (L'\\', a + 1);
       id = id.substr (a + 1, b == std::wstring::npos ? b : b - a - 1);
     }
-    out.push_back ({ dd.DeviceName, id, dd.DeviceString });
+    out.push_back ({ dd.DeviceName, id, dd.DeviceString, nvidia });
   }
   return out;
 }
@@ -211,6 +214,7 @@ struct QueryOptions
 {
   bool           dry = false, verbose = false, json = false;
   bool           quiet   = false;         // Not an option of the user
+  bool           all     = false;         // Include other graphics cards, for which there is only what Windows reports. Nor is this.
   std::string   *capture = nullptr;       // Text is added to this as well
   const wchar_t *dump    = nullptr;
 };
@@ -312,10 +316,13 @@ inline void Start (const QueryOptions& o, Run& run, Session& session, const char
   run.verified       = (ver == NV_VERIFIED_DRIVER);
   if (ver != 0) Append (run.driver, "%u.%02u", ver / 100, ver % 100);
   run.windows = WindowsBuild ();
-  Say (o, std::string (application) + " " NVMPO_VERSION_STRING "\nNVIDIA driver " + (run.driver.empty () ? "unknown" : run.driver) + "\n" +
+  Say (o, std::string (application) + " " NVMPO_VERSION_STRING "\nNVIDIA driver " + (! run.driver.empty () ? run.driver : o.all ? "not found" : "unknown") + "\n" +
           (run.windows.empty () ? "" : "Windows build " + run.windows + "\n"));
 
   session.ask = CanAsk (o, run, ver);
+
+  // Why NVIDIA's driver cannot be asked does not matter if it has no displays
+  if (o.all && ActiveDisplays (false).empty ()) run.error.clear ();
 }
 
 // Returns true if all displays were answered for. What Windows reports is included for drivers that cannot be asked as well.
@@ -336,11 +343,11 @@ inline bool Collect (const QueryOptions& o, Run& run, Session& session)
   auto pEsc   = reinterpret_cast <KMTEscape_pfn>       (GetProcAddress (hGdi, "D3DKMTEscape"));
   if (! pOpen || ! pClose || ! pEsc) { run.error = "D3DKMT is unavailable."; return false; }
 
-  bool               allOk = session.ask;
+  bool               allOk = true;
   std::vector <LUID> adapters; // Same order as run.gpus
   bool               orphan = false;
 
-  for (const auto& disp : NvidiaDisplays ())
+  for (const auto& disp : ActiveDisplays (o.all))
   {
     TargetInfo target;
     const bool haveTarget = GetTarget (disp.gdi, target);
@@ -373,7 +380,7 @@ inline bool Collect (const QueryOptions& o, Run& run, Session& session)
     {
       res.source  = open.VidPnSourceId;
       res.windows = QueryWindowsMpo (open.hAdapter, open.VidPnSourceId);
-      res.details.driverOverride = HasDriverOverride (open.hAdapter, disp.monitor);
+      res.details.driverOverride = disp.nvidia && HasDriverOverride (open.hAdapter, disp.monitor);
 
       size_t gpu = 0;
       while (gpu < adapters.size () && memcmp (&adapters [gpu], &open.AdapterLuid, sizeof (LUID)) != 0) gpu++;
@@ -382,13 +389,14 @@ inline bool Collect (const QueryOptions& o, Run& run, Session& session)
         run.gpus.emplace_back ();
         run.gpus.back ().name      = Utf8 (disp.gpu);
         run.gpus.back ().adapterId = adapter::Id (open.AdapterLuid);
-        ReadRegistry (open.hAdapter, adapter::Id (open.AdapterLuid), run.gpus.back ());
+        if (disp.nvidia) ReadRegistry (open.hAdapter, adapter::Id (open.AdapterLuid), run.gpus.back ());
       }
       res.gpu = static_cast <int> (gpu);
       if (o.verbose || o.dry) Append (text, "  VidPn source %u, target 0x%08X\n", res.source, res.target);
 
       std::string why;
-      if (! session.ask) res.error = "The driver could not be asked.";
+      if      (! disp.nvidia) { } // Must not be sent anything
+      else if (! session.ask) res.error = "The driver could not be asked.";
       else if (! session.Allows (adapter::Id (open.AdapterLuid), why)) res.error = "The driver was restarted and is not supported: " + why + ".";
       else if (! o.dry)
       {
@@ -454,7 +462,7 @@ inline bool Collect (const QueryOptions& o, Run& run, Session& session)
   }
 
   session.started = true;
-  if (run.displays.empty () && run.error.empty ()) run.error = "No active displays found on an NVIDIA GPU.";
+  if (run.displays.empty () && run.error.empty ()) run.error = o.all ? "No active displays found." : "No active displays found on an NVIDIA GPU.";
   if (run.displays.empty ()) return false;
   return allOk;
 }
