@@ -108,11 +108,15 @@ inline std::string Summary (const WindowsMpo& w, const Report* r, bool verbose)
 // ---------------------------------------------------------------------------
 struct WindowsSettings
 {
-  std::optional <uint32_t> disableOverlays;  // Graphics kernel
-  std::optional <uint32_t> overlayTestMode;  // Desktop Window Manager
+  std::optional <uint32_t> disableOverlays;  // Graphics kernel, which reads it when a graphics card starts. Not 0 is off.
+
+  // Desktop Window Manager, which reads it when it starts. From dwmcore.dll 10.0.26100.9974:
+  //   >= 1 tints the areas of overlays, >= 4 also assumes that the driver supports all overlays instead of asking it,
+  //   and 5 treats all displays as having a single plane. What the graphics kernel reports is not affected.
+  std::optional <uint32_t> overlayTestMode;
 
   bool KernelOff (void) const { return disableOverlays.value_or (0) != 0; }
-  bool DwmOff    (void) const { return (overlayTestMode.value_or (0) & 5) == 5; }
+  bool DwmOff    (void) const { return overlayTestMode.value_or (0) == 5; } // Not a set of bits
   bool MpoOff    (void) const { return KernelOff () || DwmOff (); }
 };
 
@@ -192,7 +196,8 @@ inline std::string SettingsText (const WindowsSettings& s, const std::optional <
   if (s.KernelOff ()) Append (out, "MPO is turned off in Windows: DisableOverlays is %u (GraphicsDrivers key)\n", *s.disableOverlays);
   if (s.DwmOff    ()) Append (out, "MPO is turned off in Windows: OverlayTestMode is %u (Dwm key)\n",             *s.overlayTestMode);
   else if (s.overlayTestMode.value_or (0) != 0)
-    Append (out, "OverlayTestMode is set to %u (Dwm key), which may affect MPO\n", *s.overlayTestMode);
+    Append (out, "OverlayTestMode is %u (Dwm key), which tints overlays%s but does not turn off MPO\n", *s.overlayTestMode,
+            *s.overlayTestMode >= 4 ? " and skips the driver's checks of them," : "");
 
   if (power && *power == 0)
     out += "The displays are turned off to save power. MPO is likely unavailable until they are on.\n";

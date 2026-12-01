@@ -412,8 +412,16 @@ static void TestWindowsMpo (void)
   set.disableOverlays = 1;
   CHECK (set.MpoOff () && set.KernelOff () && ! set.DwmOff () && Has (SettingsText (set, 1), "DisableOverlays is 1") && ! Has (SettingsText (set, 1), "OverlayTestMode"));
   set.disableOverlays.reset ();
-  for (uint32_t v : { 5u, 7u, 0x15u }) { set.overlayTestMode = v; CHECK (set.DwmOff () && set.MpoOff () && ! set.KernelOff () && Has (SettingsText (set, 1), "turned off in Windows")); }
-  for (uint32_t v : { 1u, 2u, 4u })    { set.overlayTestMode = v; CHECK (! set.MpoOff () && Has (SettingsText (set, 1), "may affect MPO")); }
+  set.overlayTestMode = 5;
+  CHECK (set.DwmOff () && set.MpoOff () && ! set.KernelOff () && Has (SettingsText (set, 1), "turned off in Windows") && ! Has (SettingsText (set, 1), "tints"));
+
+  // It is a level, and not a set of bits
+  for (uint32_t v : { 1u, 2u, 3u, 4u, 6u, 7u, 0x15u, 0xFFFFFFFFu })
+  {
+    set.overlayTestMode = v;
+    s = SettingsText (set, 1);
+    CHECK (! set.DwmOff () && ! set.MpoOff () && Has (s, "does not turn off MPO") && Has (s, "tints") && Has (s, "driver's checks") == (v >= 4));
+  }
 
   CHECK (! ReadDword (HKEY_CURRENT_USER, L"Software\\NvMpoTests_DoesNotExist", L"x"));
   CHECK (! QueryWindowsMpo (0, 0).known);

@@ -38,9 +38,8 @@ Windows build, and for each display:
 - what Windows reports: the number of planes, how far they can be scaled, and their capabilities,
   with the names that dxdiag uses
 
-It points out if Windows and the driver disagree, if a setting of Windows turns MPO off
-(`DisableOverlays`, `OverlayTestMode`), and if the displays are turned off to save power, as Windows
-then may not report MPO. What Windows reports is also printed for drivers that cannot be asked.
+It points out if Windows and the driver disagree, if a setting of Windows affects MPO (see below), and
+if the displays are turned off to save power, as Windows then does not report MPO. What Windows reports is also printed for drivers that cannot be asked.
 
 For each graphics card, it prints the hardware scanout planes, and how many of them are assigned
 to displays for MPO. The driver only assigns planes with a scaler to displays with MPO, including
@@ -65,6 +64,16 @@ display's VidPn target id. The format comes from static analysis of `nvlddmkm.sy
 Windows' part comes from `D3DKMTGetMultiPlaneOverlayCaps`. It also has counts of RGB and YUV planes,
 which `--verbose` prints. NVIDIA 621.35 has no separate planes for the two. It reports the planes
 beyond the first of each display for both, summed over all displays of the card.
+
+### Settings of Windows
+
+| Value | Key below `HKLM` | Meaning |
+|---|---|---|
+| `DisableOverlays` | `SYSTEM\CurrentControlSet\Control\GraphicsDrivers` | Not 0 turns MPO off. Read when a graphics card starts. |
+| `OverlayTestMode` | `SOFTWARE\Microsoft\Windows\Dwm` | 1 to 3 tint overlays, 4 and above also skip the driver's checks of them, and only 5 turns MPO off. Read when the Desktop Window Manager (DWM) starts. |
+
+These are undocumented as well, and come from static analysis of Windows build 26100.9974.
+`OverlayTestMode` only affects DWM, so Windows still reports the planes with it.
 
 ### Limitations
 
