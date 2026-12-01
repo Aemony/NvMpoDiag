@@ -24,6 +24,8 @@ struct Result
   Buffer      answer;                            // Empty if there is none
   monitor::Details details;
   WindowsMpo  windows;                           // What Windows reports
+  bool        hasEvents = false;                 // Without a report, NvMpoMon looks for planes in events of Windows
+  std::vector <Plane> events;                    // Planes that were seen in those. Others may be in use as well.
 };
 
 struct Run

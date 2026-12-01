@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "../NvMpoDiag/Json.h"
+#include "Live.h"
 
 #include <cstring>
 
@@ -18,12 +18,12 @@ namespace watch
   };
 
   // What differs between two flips. What else the driver keeps in them, such as ids, does not matter.
-  inline PlaneChanges ComparePlanes (const Report& a, const Report& b)
+  inline PlaneChanges ComparePlanes (const std::vector <Plane>& a, const std::vector <Plane>& b)
   {
-    auto Shown = [](const Report& r)
+    auto Shown = [](const std::vector <Plane>& planes)
     {
       std::vector <const Plane*> out;
-      for (const auto& p : r.flip) if (! p.empty) out.push_back (&p);
+      for (const auto& p : planes) if (! p.empty) out.push_back (&p);
       return out;
     };
 
@@ -75,7 +75,7 @@ namespace watch
     {
       const Report &a = was.report, &b = now.report;
       const bool    offer = (a.planes != b.planes), refusal = (a.reasons != b.reasons || a.outputs != b.outputs);
-      const auto    changes = ComparePlanes (a, b);
+      const auto    changes = ComparePlanes (a.flip, b.flip);
       std::string   text;
 
       if (offer)                             { Append (text, "%u plane%s offered (was %u)", b.planes, b.planes == 1 ? "" : "s", a.planes); Add (line, text); text.clear (); }
@@ -88,6 +88,22 @@ namespace watch
 
       // Without MPO, the planes are not a part of the summary
       if (! line.empty () && (offer || (b.planes > 1 ? changes.Any () : refusal))) more = Summary (b);
+    }
+
+    if (! now.hasReport && now.hasEvents)
+    {
+      const auto  changes = ComparePlanes (was.events, now.events);
+      std::string text;
+      if (was.events.size () != now.events.size ())
+      {
+        Append (text, "%zu plane%s seen (was %zu)", now.events.size (), now.events.size () == 1 ? "" : "s", was.events.size ());
+        Add (line, text);
+      }
+      else if (changes.shown)        Add (line, "planes moved or resized");
+      else if (changes.switched > 0) Add (line, changes.switched == 1 ? "now on another plane" : "now on other planes");
+      else if (changes.process)      Add (line, "processes identified");
+
+      if (changes.Any ()) for (const auto& p : now.events) more += live::PlaneText (p) + "\n";
     }
 
     if (now.details.driverOverride != was.details.driverOverride || now.details.windowsOverride != was.details.windowsOverride)

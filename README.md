@@ -1,7 +1,7 @@
 # NvMpoDiag
 
 Three small tools for Multi-Plane Overlays (MPO) on NVIDIA graphics cards. All of them ask for
-administrator rights.
+administrator rights, but NvMpoMon also works without.
 
 - **NvMpoDiag** shows why the display driver does or does not offer MPO on each display.
 - **NvMpoMon** shows the planes that displays use while it is running.
@@ -89,7 +89,15 @@ The processes come from events of Windows (ETW), as the driver does not report t
 Window Manager, which shows the desktop and everything that has no plane of its own. A process is only named
 once it shows a new frame, and if Windows and the driver agree on where its plane is. There are no names
 if displays are connected to several graphics cards. `--no-names` does not use the events.
-Only one instance can use them at a time. If NvMpoMon is terminated, its event session continues until it is
+
+If the driver cannot be asked, as it is not supported or administrator rights were declined, the planes come from
+the events as well. Without administrator rights, those require membership of the Performance Log Users group.
+They then are those that Windows was seen to use, so planes with a still image are missing until they change.
+
+NvMpoMon opens a new window if it is started without administrator rights and they are granted. `--no-elevate` does
+not ask for them, and neither does it if the output is redirected.
+
+Only one instance can use the events at a time. If NvMpoMon is terminated, its event session continues until it is
 started again, the computer is restarted, or `logman stop NvMpoMon -ets` is used.
 
 Both modes ask the driver in the same way as NvMpoDiag, so the limitations below apply here as well.

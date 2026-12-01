@@ -1,8 +1,10 @@
-// Which process a plane shows, from events of Windows (ETW).
+// Which process a plane shows, from events of Windows (ETW), and the planes themselves if the driver cannot be asked.
 //
-// The driver does not tell. Windows reports the surface that it flips to on a plane (266), and the process
-//   that presents to a surface (201). Planes of the Desktop Window Manager have an event of their own (252).
+// The driver does not tell the process. Windows reports the surface that it flips to on a plane (266), and the
+//   process that presents to a surface (201). Planes of the Desktop Window Manager have an event of their own (252).
 //   Where a plane is shown (259) must be the same as what the driver reports, or the process is not named.
+//
+// Planes only have events when they are flipped or disabled, so those with a still image are not seen at first.
 
 #pragma once
 
@@ -55,13 +57,33 @@ namespace processes
       s.claimed = time; s.surface = 0; s.process = process;
     }
 
-    void OnShown (uint32_t source, uint32_t plane, const Rect& rect, uint64_t time)
+    void OnShown (uint32_t source, uint32_t plane, const Rect& rect, uint64_t time, const Rect& image = { })
     {
       State& s = m_planes [{ source, plane }];
-      s.rect = rect; s.shown = time;
+      s.rect = rect; s.image = image; s.shown = time;
     }
 
     void OnDisabled (uint32_t source, uint32_t plane) { m_planes.erase ({ source, plane }); }
+
+    // Planes may have changed without an event
+    void Forget (void) { m_planes.clear (); }
+
+    std::vector <Plane> Seen (uint32_t source) const
+    {
+      std::vector <Plane> out;
+      for (const auto& it : m_planes)
+      {
+        const State& s = it.second;
+        if (it.first.first != source || s.shown == 0 || s.rect [2] <= s.rect [0] || s.rect [3] <= s.rect [1]) continue;
+
+        Plane p = { };
+        p.slot  = it.first.second;
+        for (int i = 0; i < 4; i++) { p.v [1 + i] = s.image [i]; p.v [5 + i] = s.rect [i]; }
+        p.owner = Owner (source, p.slot, s.rect);
+        out.push_back (p);
+      }
+      return out;
+    }
 
     // Empty if it is not known
     std::string Owner (uint32_t source, uint32_t plane, const Rect& rect) const
@@ -87,7 +109,7 @@ namespace processes
     {
       uint64_t    claimed = 0, shown = 0, surface = 0;
       std::string process;
-      Rect        rect = { };
+      Rect        rect = { }, image = { }; // On the display, and the part of the image
     };
 
     std::map <std::pair <uint32_t, uint32_t>, State> m_planes;   // By source and plane
@@ -97,9 +119,26 @@ namespace processes
   inline void Annotate (Run& run, const Tracker& tracker)
   {
     for (auto& d : run.displays)
+    {
       if (d.hasReport)
         for (auto& p : d.report.flip)
           p.owner = p.empty ? "" : tracker.Owner (d.source, p.slot, { p.v [5], p.v [6], p.v [7], p.v [8] });
+      else if (d.gpu >= 0) // Otherwise its source is not known
+      {
+        d.hasEvents = true;
+        d.events    = tracker.Seen (d.source);
+      }
+    }
+  }
+
+  // Differs if displays changed in a way that planes may not have survived
+  inline std::string Layout (const Run& run)
+  {
+    std::string s;
+    for (const auto& g : run.gpus) Append (s, "%llu;", static_cast <unsigned long long> (g.adapterId));
+    for (const auto& d : run.displays) Append (s, "%s,%d,%u,%u,%u,%u;", d.device.c_str (), d.gpu, d.source, d.width, d.height, d.refresh);
+    if (run.displayPower.value_or (1) == 0) s += "off";
+    return s;
   }
 
   // Events have the number of a display on its adapter, but not which adapter that is
@@ -128,8 +167,9 @@ namespace processes
       std::vector <BYTE> b;
       m_handle = 0;
       ULONG st = StartTraceW (&m_handle, kName, Properties (b));
-      if (st == ERROR_ACCESS_DENIED) return "Windows denied access to its events";
-      if (st != ERROR_SUCCESS)       return "the event session could not be started";
+      if (st == ERROR_ACCESS_DENIED)  return "Windows denied access to its events";
+      if (st == ERROR_ALREADY_EXISTS) return "another instance uses the events, or was terminated while it did";
+      if (st != ERROR_SUCCESS)        return "the event session could not be started";
 
       EVENT_TRACE_LOGFILEW log = { };
       log.LoggerName          = const_cast <wchar_t*> (kName);
@@ -167,7 +207,17 @@ namespace processes
     {
       if (m_handle == 0) return;
       std::vector <BYTE> b;
-      ControlTraceW (m_handle, nullptr, Properties (b), EVENT_TRACE_CONTROL_FLUSH);
+      auto* p = Properties (b);
+      if (ControlTraceW (m_handle, nullptr, p, EVENT_TRACE_CONTROL_FLUSH) == ERROR_SUCCESS)
+      {
+        const ULONG lost = p->EventsLost + p->RealTimeBuffersLost;
+        if (lost != m_lost)
+        {
+          std::lock_guard <std::mutex> lock (m_mutex);
+          m_lost = lost;
+          m_tracker.Forget ();
+        }
+      }
       Sleep (20);
     }
 
@@ -175,6 +225,10 @@ namespace processes
     {
       if (m_handle == 0 || m_ended) return;
       std::lock_guard <std::mutex> lock (m_mutex);
+
+      const std::string layout = Layout (run);
+      if (layout != m_layout && ! m_layout.empty ()) m_tracker.Forget ();
+      m_layout = layout;
       processes::Annotate (run, m_tracker);
     }
 
@@ -199,6 +253,8 @@ namespace processes
     std::atomic <bool> m_ended    { false };
     std::mutex         m_mutex;
     Tracker            m_tracker;
+    std::string        m_layout;
+    ULONG              m_lost     = 0;
 
     struct Process { std::string text; uint64_t checked = 0; };
     std::map <DWORD, Process> m_names; // Only used by the thread
@@ -305,10 +361,12 @@ namespace processes
       }
       if (id != kDwmFlip && id != kShown) return;
 
-      Rect rect = { };
+      Rect rect = { }, image = { };
       if (! Get (e, L"Enabled", enabled)) return;
-      if (enabled && id == kShown && ! (Get (e, L"DstRect.left", rect [0]) && Get (e, L"DstRect.top",    rect [1]) &&
-                                        Get (e, L"DstRect.right", rect [2]) && Get (e, L"DstRect.bottom", rect [3]))) return;
+      if (enabled && id == kShown && ! (Get (e, L"DstRect.left",  rect  [0]) && Get (e, L"DstRect.top",    rect  [1]) &&
+                                        Get (e, L"DstRect.right", rect  [2]) && Get (e, L"DstRect.bottom", rect  [3]) &&
+                                        Get (e, L"SrcRect.left",  image [0]) && Get (e, L"SrcRect.top",    image [1]) &&
+                                        Get (e, L"SrcRect.right", image [2]) && Get (e, L"SrcRect.bottom", image [3]))) return;
 
       // Logged by the process itself. The other two of the kernel can be logged by any process.
       const std::string name = (enabled && id == kDwmFlip) ? Name (e->EventHeader.ProcessId, time) : "";
@@ -316,7 +374,7 @@ namespace processes
       std::lock_guard <std::mutex> lock (m_mutex);
       if      (! enabled)      m_tracker.OnDisabled    (source, plane);
       else if (id == kDwmFlip) m_tracker.OnProcessFlip (source, plane, name, time);
-      else                     m_tracker.OnShown       (source, plane, rect, time);
+      else                     m_tracker.OnShown       (source, plane, rect, time, image);
     }
 
     static void WINAPI OnEvent (EVENT_RECORD* e)

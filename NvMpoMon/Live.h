@@ -49,6 +49,8 @@ namespace live
     if (! note.empty ()) out.push_back (note);
     AddLines (out, SettingsText (run.settings, run.displayPower));
     if (! run.error.empty ()) out.push_back (run.error);
+    for (const auto& d : run.displays)
+      if (d.hasEvents) { out.push_back ("Planes are from events of Windows instead. Those with a still image may be missing."); break; }
 
     for (const auto& d : run.displays)
     {
@@ -56,10 +58,19 @@ namespace live
       Append (s, "%s (%s), %u x %u @ %u Hz", d.name.c_str (), d.device.c_str (), d.width, d.height, d.refresh);
 
       if (d.hasReport && d.report.planes > 1) Append (s, ": %u of %u planes in use", d.report.visible, d.report.planes);
+      if (d.hasEvents)
+      {
+        Append (s, ": %zu plane%s seen", d.events.size (), d.events.size () == 1 ? "" : "s");
+        if (d.windows.known) Append (s, ", Windows offers %u", d.windows.planes);
+      }
       out.push_back ("");
       out.push_back (s);
 
-      if (! d.hasReport)                { if (! d.error.empty ()) out.push_back ("  " + d.error); }
+      if (! d.hasReport)
+      {
+        if (! d.error.empty ()) out.push_back ("  " + d.error);
+        for (const auto& p : d.events) out.push_back (PlaneText (p));
+      }
       else if (d.report.planes <= 1)    AddLines (out, Summary (d.report)); // Why not
       else for (const auto& p : d.report.flip) if (! p.empty) out.push_back (PlaneText (p));
     }

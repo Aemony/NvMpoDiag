@@ -594,6 +594,65 @@ static void TestProcesses (void)
   processes::Annotate (now, t);
   CHECK (flip [0].owner.empty ());
   CHECK (live::View (now, "T", "Note") [1] == "Note");
+
+  // Planes from events, if the driver does not answer
+  t.Forget ();
+  t.OnPresent (77, "game.exe (2)");
+  t.OnProcessFlip (4, 0, "dwm.exe (1)", sec);
+  t.OnShown       (4, 0, a, sec, a);
+  t.OnSurfaceFlip (4, 1, 77, sec);
+  t.OnShown       (4, 1, { 300, 300, 1580, 1020 }, sec, { 0, 0, 640, 360 });
+  t.OnSurfaceFlip (4, 2, 77, sec);                    // Not known to be shown
+  t.OnShown       (4, 3, { 5, 5, 5, 5 }, sec);        // Nothing to see
+  t.OnShown       (3, 0, a, sec, a);                  // Another display
+  CHECK (t.Seen (4).size () == 2 && t.Seen (3).size () == 1 && t.Seen (2).empty ());
+
+  processes::Annotate (now, t);
+  CHECK (! now.displays [0].hasEvents && now.displays [0].events.empty ());
+
+  now = was;
+  now.displays [0].source    = 4;
+  now.displays [0].hasReport = false;
+  now.displays [0].error     = "No.";
+  Run none = now;
+  none.displays [0].gpu = -1;
+  processes::Annotate (none, t);
+  CHECK (! none.displays [0].hasEvents);
+  CHECK (! Has (live::View (none, "T") [1], "events"));
+
+  none = now;
+  processes::Annotate (none, processes::Tracker ());
+  processes::Annotate (now,  t);
+  std::string s;
+  for (const auto& l : live::View (now, "T")) s += l + "\n";
+  CHECK (Has (s, "T\nPlanes are from events") && Has (s, "@ 120 Hz: 2 planes seen, Windows offers 3\n  No.\n    Plane 0: 3840 x 2160 at (0, 0), dwm.exe (1)\n"
+                 "    Plane 1: 640 x 360 at (300, 300), scaled to 1280 x 720 (2.00x), game.exe (2)\n"));
+
+  s = watch::Changes (none, now);
+  CHECK (Has (s, ": 2 planes seen (was 0)\n    Plane 0: ") && Has (s, "game.exe (2)\n"));
+  CHECK (watch::Changes (now, now).empty ());
+  Run moved = now;
+  moved.displays [0].events [1].v [5]++;
+  CHECK (Has (watch::Changes (now, moved), ": planes moved or resized\n"));
+  moved = now;
+  moved.displays [0].events [1].slot = 2;
+  CHECK (Has (watch::Changes (now, moved), ": now on another plane\n"));
+  moved = now;
+  moved.displays [0].events [1].owner = "other.exe (3)";
+  CHECK (Has (watch::Changes (now, moved), ": processes identified\n"));
+  CHECK (Has (watch::Changes (was, now), "the driver does not answer"));
+
+  t.OnDisabled (4, 1);
+  CHECK (t.Seen (4).size () == 1);
+  t.Forget ();
+  CHECK (t.Seen (4).empty ());
+
+  // What makes planes be forgotten
+  CHECK (processes::Layout (was) == processes::Layout (was));
+  moved = was; moved.displays [0].width++;       CHECK (processes::Layout (was) != processes::Layout (moved));
+  moved = was; moved.displays [0].source++;      CHECK (processes::Layout (was) != processes::Layout (moved));
+  moved = was; moved.gpus [0].adapterId++;       CHECK (processes::Layout (was) != processes::Layout (moved));
+  moved = was; moved.displayPower = 0;           CHECK (processes::Layout (was) != processes::Layout (moved));
 }
 
 static void TestWatch (void)

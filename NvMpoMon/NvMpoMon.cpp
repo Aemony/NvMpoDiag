@@ -5,12 +5,65 @@
 #include "Processes.h"
 #include "Watch.h"
 
+#include <objbase.h>
+#include <shellapi.h>
+
+#pragma comment (lib, "ole32.lib")
+#pragma comment (lib, "shell32.lib")
+
 static void PrintUsage (void)
 {
   printf ("NvMpoMon %s\n\nUsage: NvMpoMon [options]\n\n"
           "Shows the planes that are in use now, until Ctrl+C is pressed.\n\n"
           "  --watch          Print what changes instead\n"
-          "  --no-names       Do not look up which processes the planes show\n", NVMPO_VERSION_STRING);
+          "  --no-names       Do not use events of Windows, which have the names of processes\n"
+          "  --no-elevate     Do not ask for administrator rights\n", NVMPO_VERSION_STRING);
+}
+
+// The window that the user sees. Windows shows the prompt in the background if its owner is not in the foreground.
+static HWND VisibleWindow (void)
+{
+  DWORD      pids [2] = { };
+  const bool own      = (GetConsoleProcessList (pids, 2) == 1);
+
+  // In a terminal, the window of the console is a hidden one that is owned by that of the terminal,
+  //   but if this process just opened the terminal, it only is so after a moment
+  for (int i = 0; i < 20; i++)
+  {
+    const HWND console = GetConsoleWindow ();
+    const HWND owner   = console ? GetAncestor (console, GA_ROOTOWNER) : nullptr;
+    if (owner && IsWindowVisible (owner)) return owner;
+    if (! own) break;
+    Sleep (50);
+  }
+  return GetForegroundWindow (); // Not all terminals own it
+}
+
+// Starts this application again as administrator, in a window of its own. Returns false if that failed or was declined.
+static bool StartElevated (bool watch, bool lookUp)
+{
+  std::vector <wchar_t> path (32768, 0);
+  const DWORD           n = GetModuleFileNameW (nullptr, path.data (), static_cast <DWORD> (path.size ()));
+  if (n == 0 || n >= path.size ()) return false;
+
+  std::wstring args = L"--elevated"; // Must not end up here again, even if it is not. The prompt shows this to the user.
+  if (watch)    args += L" --watch";
+  if (! lookUp) args += L" --no-names";
+
+  const bool com = SUCCEEDED (CoInitializeEx (nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE));
+
+  SHELLEXECUTEINFOW info = { };
+  info.cbSize       = sizeof (info);
+  info.fMask        = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+  info.hwnd         = VisibleWindow ();
+  info.lpVerb       = L"runas";
+  info.lpFile       = path.data ();
+  info.lpParameters = args.c_str ();
+  info.nShow        = SW_SHOWNORMAL;
+
+  const bool ok = ShellExecuteExW (&info) != FALSE;
+  if (com) CoUninitialize ();
+  return ok;
 }
 
 static HANDLE g_stop = nullptr;
@@ -20,23 +73,28 @@ static bool   g_names = false; // This process has an event session
 struct Names
 {
   processes::Session session;
-  std::string        note;           // Why they are not, or empty
+  std::string        what;           // That is unavailable
+  std::string        note;           // Why it is, or empty
   bool               started = false;
 
-  void Start (void)
+  // Without the driver, the planes come from the events as well
+  void Start (bool driver)
   {
+    what = driver ? "Process names" : "Planes and process names";
     const char* why = session.Start ();
     g_names = started = (why == nullptr);
-    if (why) note = std::string ("Process names are unavailable: ") + why + ".";
+    if (why) Explain (why);
   }
+
+  void Explain (const char* why) { note = what + " are unavailable: " + why + "."; }
 
   void Flush (void) { if (started) session.Flush (); }
 
   void Annotate (Run& run)
   {
     if (! started) return;
-    if      (session.HasEnded ())              note = "Process names are unavailable: the event session was stopped.";
-    else if (! processes::IsSingleAdapter ())  note = "Process names are unavailable: displays are connected to several graphics cards.";
+    if      (session.HasEnded ())              Explain ("the event session was stopped");
+    else if (! processes::IsSingleAdapter ())  Explain ("displays are connected to several graphics cards");
     else                                     { note.clear (); session.Annotate (run); }
   }
 };
@@ -73,7 +131,7 @@ static void Watch (const QueryOptions& options, Run run, Session& session, Names
     names.Annotate (now);
 
     std::string changes = watch::Changes (run, now);
-    if (names.note != note) { note = names.note; changes += (note.empty () ? "Process names are available again." : note) + "\n"; }
+    if (names.note != note) { note = names.note; changes += (note.empty () ? names.what + " are available again." : note) + "\n"; }
     if (! changes.empty ())
     {
       SYSTEMTIME  t = { };
@@ -132,7 +190,7 @@ static bool Live (const QueryOptions& options, const Run& run, Session& session,
 
   Write ("\x1b[?25h\x1b[?1049l");
   SetConsoleMode (hOut, mode);
-  pause.enabled = ! ok;
+  pause.enabled = ! ok && ! names.started;
 
   // The last state remains after the screen is gone
   std::string last = "\n";
@@ -145,12 +203,23 @@ int wmain (int argc, wchar_t** argv)
 {
   PauseOnExit pause;
 
-  bool watch = false, lookUp = true;
+  bool watch = false, lookUp = true, elevate = true;
   for (int i = 1; i < argc; i++)
   {
-    if      (! wcscmp (argv [i], L"--watch"))    watch  = true;
-    else if (! wcscmp (argv [i], L"--no-names")) lookUp = false;
+    if      (! wcscmp (argv [i], L"--watch"))      watch   = true;
+    else if (! wcscmp (argv [i], L"--no-names"))   lookUp  = false;
+    else if (! wcscmp (argv [i], L"--no-elevate")) elevate = false;
+    else if (! wcscmp (argv [i], L"--elevated"))   elevate = false; // Not an option of the user
     else { PrintUsage (); return 2; }
+  }
+
+  // Not if the output is redirected, as it would not be for the other process
+  DWORD mode = 0;
+  if (elevate && ! IsElevated () && GetConsoleMode (GetStdHandle (STD_OUTPUT_HANDLE), &mode))
+  {
+    printf ("Asking for administrator rights, which the driver requires . . .\n");
+    if (StartElevated (watch, lookUp)) { pause.enabled = false; return 0; }
+    printf ("Continuing without them.\n\n");
   }
 
   setvbuf (stdout, nullptr, _IONBF, 0);
@@ -163,7 +232,7 @@ int wmain (int argc, wchar_t** argv)
   Start (o, run, session, "NvMpoMon");
 
   Names names;
-  if (lookUp && session.ask) names.Start ();
+  if (lookUp) names.Start (session.ask);
   if (! watch) return Live (o, run, session, names, pause) ? 0 : 1;
 
   const bool ok = Collect (o, run, session);
