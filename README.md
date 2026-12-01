@@ -47,9 +47,14 @@ for their desktop, but does not report how many have one. The registry values th
 changes are printed as well. If it changed them since the driver was started, the values from before
 that are printed too, as those are likely in effect.
 
+`--watch` continues after that with the planes that are offered and in use, the planes that are assigned
+to displays, refusals, modes, and what Windows reports, whenever one of them changes. Short changes
+between two checks are missed. If the driver is restarted, its file is checked again before it is asked.
+
 | Option | Effect |
 |---|---|
 | `--verbose` | Also print the individual fields |
+| `--watch` | Print what changes, every second, until Ctrl+C is pressed |
 | `--json` | Print JSON instead of text |
 | `--output <file>` | Write the JSON to a new file instead, for callers that cannot read the output of an elevated process |
 | `--dump <prefix>` | Save the raw answers as `<prefix>_<monitor>_<display>.bin` |

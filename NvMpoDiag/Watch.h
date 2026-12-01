@@ -1,0 +1,161 @@
+// What changed between two runs, for --watch.
+
+#pragma once
+
+#include "Json.h"
+
+#include <cstring>
+
+namespace watch
+{
+  // Whether two flips show the same. What else the driver keeps in them, such as ids, does not matter.
+  inline bool SamePlanes (const Report& a, const Report& b)
+  {
+    auto Shown = [](const Report& r)
+    {
+      std::vector <const Plane*> out;
+      for (const auto& p : r.flip) if (! p.empty) out.push_back (&p);
+      return out;
+    };
+
+    const auto x = Shown (a), y = Shown (b);
+    if (x.size () != y.size ()) return false;
+    for (size_t i = 0; i < x.size (); i++)
+      if (x [i]->slot != y [i]->slot || memcmp (&x [i]->v [1], &y [i]->v [1], 8 * sizeof (int32_t)) != 0) return false;
+    return true;
+  }
+
+  inline std::string Title (const Result& d)
+  {
+    return d.name + " (" + d.device + ")";
+  }
+
+  inline void Add (std::string& line, const std::string& part)
+  {
+    line += (line.empty () ? "" : ", ") + part;
+  }
+
+  // Empty if nothing changed
+  inline std::string Changes (const Result& was, const Result& now)
+  {
+    std::string line, more;
+
+    if (now.width != was.width || now.height != was.height || now.refresh != was.refresh)
+    {
+      std::string mode;
+      Append (mode, "now at %u x %u @ %u Hz", now.width, now.height, now.refresh);
+      Add (line, mode);
+    }
+
+    if (now.hasReport && ! was.hasReport)
+    {
+      Add (line, "the driver answers");
+      more = Summary (now.report);
+    }
+    else if (! now.hasReport && (was.hasReport || now.error != was.error))
+    {
+      Add (line, "the driver does not answer");
+      if (! now.error.empty ()) more = "  " + now.error + "\n";
+    }
+    else if (now.hasReport)
+    {
+      const Report &a = was.report, &b = now.report;
+      const bool    offer = (a.planes != b.planes), refusal = (a.reasons != b.reasons || a.outputs != b.outputs);
+      std::string   text;
+
+      if (offer)                             { Append (text, "%u plane%s offered (was %u)", b.planes, b.planes == 1 ? "" : "s", a.planes); Add (line, text); text.clear (); }
+      if (! (a.planes > 1) && ! (b.planes > 1))          { } // Flips without MPO are of no interest
+      else if (a.visible != b.visible)       { Append (text, "%u in use (was %u)", b.visible, a.visible);                                  Add (line, text); }
+      else if (! SamePlanes (a, b))            Add (line, "planes moved or resized");
+      if (refusal && b.planes <= 1)            Add (line, "another reason");
+
+      // Without MPO, the planes are not a part of the summary
+      if (! line.empty () && (offer || (b.planes > 1 ? ! SamePlanes (a, b) : refusal))) more = Summary (b);
+    }
+
+    const WindowsMpo &x = was.windows, &y = now.windows;
+    if (x.known != y.known || x.planes != y.planes || x.caps != y.caps || x.rgb != y.rgb || x.yuv != y.yuv)
+    {
+      Add (line, "Windows reports something else");
+      more += Summary (y, now.hasReport ? &now.report : nullptr, false);
+      if (y.known) Append (more, "    Raw: %u planes, %u RGB, %u YUV, capabilities 0x%08X\n", y.planes, y.rgb, y.yuv, y.caps);
+    }
+
+    return line.empty () ? line : Title (now) + ": " + line + "\n" + more;
+  }
+
+  inline std::string Changes (const Gpu& was, const Gpu& now)
+  {
+    std::string line, text;
+
+    const bool known = (now.displays > 0 && now.OwnedKnown ()), knew = (was.displays > 0 && was.OwnedKnown ());
+    if (known && (! knew || now.Owned () != was.Owned () || now.mpoDisplays != was.mpoDisplays || now.offered != was.offered))
+    {
+      Append (text, "%u planes assigned for MPO", now.Owned ());
+      if (knew && now.Owned () != was.Owned ()) Append (text, " (was %u)", was.Owned ());
+      Append (text, ", to %u display%s, %u offered in total", now.mpoDisplays, now.mpoDisplays == 1 ? "" : "s", now.offered);
+      Add (line, text);
+    }
+    else if (knew && now.complete && now.displays > 0 && now.mpoDisplays == 0) Add (line, "no planes assigned for MPO");
+    else if (knew && ! known)                                                  Add (line, "planes assigned for MPO are unknown");
+
+    if (now.registryRead != was.registryRead || now.registry != was.registry || now.restartPending != was.restartPending)
+      Add (line, now.restartPending ? "registry values changed, the driver must be restarted" : "registry values changed or applied");
+
+    return line.empty () ? line : now.name + ": " + line + "\n";
+  }
+
+  // Empty if nothing changed
+  inline std::string Changes (const Run& was, const Run& now)
+  {
+    std::string s;
+
+    if (was.displayPower != now.displayPower && now.displayPower)
+    {
+      if (*now.displayPower == 0)                           s += "The displays were turned off to save power\n";
+      else if (was.displayPower && *was.displayPower == 0)  s += "The displays were turned on\n";
+    }
+
+    if (was.settings.disableOverlays != now.settings.disableOverlays || was.settings.overlayTestMode != now.settings.overlayTestMode)
+    {
+      // Neither of the two is applied at once
+      const std::string text = SettingsText (now.settings, std::nullopt);
+      s += "Settings of Windows were changed, and are applied after a restart\n" + text;
+    }
+
+    auto FindDisplay = [](const Run& r, const std::string& device) -> const Result*
+    {
+      for (const auto& d : r.displays) if (d.device == device) return &d;
+      return nullptr;
+    };
+    auto FindGpu = [](const Run& r, uint64_t id) -> const Gpu*
+    {
+      for (const auto& g : r.gpus) if (g.adapterId == id) return &g;
+      return nullptr;
+    };
+
+    for (const auto& g : now.gpus)
+      if (! FindGpu (was, g.adapterId)) s += g.name + ": the driver was started\n";
+
+    for (const auto& d : was.displays)
+      if (! FindDisplay (now, d.device)) s += Title (d) + ": no longer active\n";
+
+    for (const auto& d : now.displays)
+    {
+      const Result* old = FindDisplay (was, d.device);
+      if (old && old->monitor == d.monitor) { s += Changes (*old, d); continue; }
+
+      Append (s, "%s: active at %u x %u @ %u Hz\n", Title (d).c_str (), d.width, d.height, d.refresh);
+      if (d.hasReport)               s += Summary (d.report);
+      else if (! d.error.empty ())   s += "  " + d.error + "\n";
+      s += Summary (d.windows, d.hasReport ? &d.report : nullptr, false);
+    }
+
+    for (const auto& g : now.gpus)
+      if (const Gpu* old = FindGpu (was, g.adapterId)) s += Changes (*old, g);
+      else if (g.OwnedKnown () && g.displays > 0)      s += Changes (Gpu (), g);
+
+    if (now.error != was.error && ! now.error.empty ()) s += now.error + "\n";
+    return s;
+  }
+}

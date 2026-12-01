@@ -11,8 +11,10 @@
 #include "Json.h"
 #include "Report.h"
 #include "Version.h"
+#include "Watch.h"
 #include "WindowsMpo.h"
 
+#include <algorithm>
 #include <conio.h>
 #include <cstdint>
 #include <cstdio>
@@ -204,7 +206,8 @@ static std::string Utf8 (const std::wstring& w)
 
 struct Options
 {
-  bool           dry = false, verbose = false, json = false;
+  bool           dry = false, verbose = false, json = false, watch = false;
+  bool           quiet = false; // Not an option of the user
   const wchar_t *dump = nullptr, *load = nullptr, *output = nullptr;
 };
 
@@ -216,11 +219,13 @@ static bool ParseOptions (int argc, wchar_t** argv, Options& o)
     if      (! wcscmp (argv [i], L"--verbose"))        o.verbose = true;
     else if (! wcscmp (argv [i], L"--dry-run"))        o.dry     = true; // Resolve everything, send nothing
     else if (! wcscmp (argv [i], L"--json"))           o.json    = true;
+    else if (! wcscmp (argv [i], L"--watch"))          o.watch   = true;
     else if (! wcscmp (argv [i], L"--output") && more) o.output  = argv [++i];
     else if (! wcscmp (argv [i], L"--dump")   && more) o.dump    = argv [++i];
     else if (! wcscmp (argv [i], L"--load")   && more) o.load    = argv [++i];
     else return false;
   }
+  if (o.watch && (o.json || o.dry || o.dump || o.load)) return false;
   return ! o.output || o.json;
 }
 
@@ -228,6 +233,7 @@ static void PrintUsage (void)
 {
   printf ("NvMpoDiag %s\n\nUsage: NvMpoDiag [options]\n\n"
           "  --verbose        Also print the individual fields\n"
+          "  --watch          Print what changes, until Ctrl+C is pressed\n"
           "  --json           Print JSON instead of text\n"
           "  --output <file>  Write the JSON to a new file instead\n"
           "  --dump <prefix>  Save the raw answers as <prefix>_<monitor>_<display>.bin\n"
@@ -251,7 +257,7 @@ static bool Interpret (const Buffer& buf, const Expected* win, Result& out)
 // Text is printed as it becomes available, unless the output is JSON
 static void Say (const Options& o, const std::string& text)
 {
-  if (! o.json) fwrite (text.data (), 1, text.size (), stdout);
+  if (! o.json && ! o.quiet) fwrite (text.data (), 1, text.size (), stdout);
 }
 
 static bool LoadFile (const Options& o, Run& run)
@@ -328,8 +334,25 @@ static bool CanAsk (const Options& o, Run& run, uint32_t ver)
   return true;
 }
 
-// Returns true if all displays were answered for. What Windows reports is included for drivers that cannot be asked as well.
-static bool AskDriver (const Options& o, Run& run)
+// What the driver was checked for
+struct Session
+{
+  bool                   ask     = false;
+  bool                   started = false;
+  std::vector <uint64_t> checked;          // Adapters, whose ids change when their driver is restarted
+
+  // Another driver may be running since a restart, so its file is checked again before anything is sent to it
+  bool Allows (uint64_t adapterId, std::string& why)
+  {
+    if (std::find (checked.begin (), checked.end (), adapterId) != checked.end ()) return true;
+    if (started && ! driver::Check ({ NV_ESC_MPO_DIAG, NV_MPO_DIAG_SIZE, NV_MPO_DIAG_VER }, why)) return false;
+    checked.push_back (adapterId);
+    return true;
+  }
+};
+
+// Prints what does not change while this process is running
+static void Start (const Options& o, Run& run, Session& session)
 {
   const uint32_t ver = NvInit () ? NvDriverVersion () : 0;
   run.verified       = (ver == NV_VERIFIED_DRIVER);
@@ -338,7 +361,12 @@ static bool AskDriver (const Options& o, Run& run)
   Say (o, "NvMpoDiag " NVMPO_VERSION_STRING "\nNVIDIA driver " + (run.driver.empty () ? "unknown" : run.driver) + "\n" +
           (run.windows.empty () ? "" : "Windows build " + run.windows + "\n"));
 
-  const bool ask   = CanAsk (o, run, ver);
+  session.ask = CanAsk (o, run, ver);
+}
+
+// Returns true if all displays were answered for. What Windows reports is included for drivers that cannot be asked as well.
+static bool Collect (const Options& o, Run& run, Session& session)
+{
   run.hasSettings  = true;
   run.settings     = ReadWindowsSettings ();
   run.displayPower = DisplayPowerState ();
@@ -354,7 +382,7 @@ static bool AskDriver (const Options& o, Run& run)
   auto pEsc   = reinterpret_cast <KMTEscape_pfn>       (GetProcAddress (hGdi, "D3DKMTEscape"));
   if (! pOpen || ! pClose || ! pEsc) { run.error = "D3DKMT is unavailable."; return false; }
 
-  bool               allOk = ask;
+  bool               allOk = session.ask;
   std::vector <LUID> adapters; // Same order as run.gpus
   bool               orphan = false;
 
@@ -395,13 +423,16 @@ static bool AskDriver (const Options& o, Run& run)
       if (gpu == adapters.size ()) {
         adapters.push_back (open.AdapterLuid);
         run.gpus.emplace_back ();
-        run.gpus.back ().name = Utf8 (disp.gpu);
+        run.gpus.back ().name      = Utf8 (disp.gpu);
+        run.gpus.back ().adapterId = adapter::Id (open.AdapterLuid);
         ReadRegistry (open.hAdapter, adapter::Id (open.AdapterLuid), run.gpus.back ());
       }
       res.gpu = static_cast <int> (gpu);
       if (o.verbose || o.dry) Append (text, "  VidPn source %u, target 0x%08X\n", res.source, res.target);
 
-      if (! ask) res.error = "The driver could not be asked.";
+      std::string why;
+      if (! session.ask) res.error = "The driver could not be asked.";
+      else if (! session.Allows (adapter::Id (open.AdapterLuid), why)) res.error = "The driver was restarted and is not supported: " + why + ".";
       else if (! o.dry)
       {
         Buffer     buf = MakeRequest (target.id);
@@ -463,9 +494,52 @@ static bool AskDriver (const Options& o, Run& run)
     Say (o, Summary (gpu));
   }
 
+  session.started = true;
   if (run.displays.empty () && run.error.empty ()) run.error = "No active displays found on an NVIDIA GPU.";
   if (run.displays.empty ()) return false;
   return allOk;
+}
+
+static HANDLE g_stop = nullptr;
+
+static BOOL WINAPI OnConsoleControl (DWORD type)
+{
+  if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT) return FALSE;
+  SetEvent (g_stop);
+  return TRUE;
+}
+
+// Prints changes until it is stopped
+static void Watch (const Options& options, Run run, Session& session)
+{
+  g_stop = CreateEventW (nullptr, TRUE, FALSE, nullptr);
+  if (! g_stop || ! SetConsoleCtrlHandler (OnConsoleControl, TRUE)) { Say (options, "\nWatching is unavailable.\n"); return; }
+  Say (options, "\nWatching for changes every second. Press Ctrl+C to stop.\n");
+
+  Options quiet = options;
+  quiet.quiet   = true;
+
+  // Of the first run, and not a part of those that follow
+  const std::string reason = session.ask ? "" : run.error;
+
+  while (WaitForSingleObject (g_stop, 1000) == WAIT_TIMEOUT)
+  {
+    Run now;
+    now.error = reason;
+    Collect (quiet, now, session);
+
+    const std::string changes = watch::Changes (run, now);
+    if (! changes.empty ())
+    {
+      SYSTEMTIME  t = { };
+      std::string stamp;
+      GetLocalTime (&t);
+      Append (stamp, "\n[%02u:%02u:%02u]\n", t.wHour, t.wMinute, t.wSecond);
+      Say (options, stamp + changes);
+    }
+    run = now;
+  }
+  Say (options, "\nStopped.\n");
 }
 
 // The file must not exist, so that nothing can be overwritten by this elevated process
@@ -492,12 +566,15 @@ int wmain (int argc, wchar_t** argv)
 
   Run run;
   run.version    = NVMPO_VERSION_STRING;
-  const bool ok  = o.load ? LoadFile (o, run) : AskDriver (o, run);
+  Session session;
+  if (! o.load) Start (o, run, session);
+  const bool ok  = o.load ? LoadFile (o, run) : Collect (o, run, session);
   pause.enabled  = ! o.json;
 
   if (! o.json)
   {
     if (! run.error.empty ()) Say (o, (run.displays.empty () ? "" : "\n") + run.error + "\n");
+    if (o.watch) { Watch (o, run, session); pause.enabled = false; }
     return ok ? 0 : 1;
   }
 

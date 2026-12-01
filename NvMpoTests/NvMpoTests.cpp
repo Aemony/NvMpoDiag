@@ -5,6 +5,7 @@
 #include "../NvMpoDiag/DriverFile.h"
 #include "../NvMpoDiag/Json.h"
 #include "../NvMpoDiag/Report.h"
+#include "../NvMpoDiag/Watch.h"
 #include "../NvMpoDiag/WindowsMpo.h"
 
 #pragma comment (lib, "advapi32.lib")
@@ -451,6 +452,152 @@ static void TestWindowsMpo (void)
 }
 
 // ---------------------------------------------------------------------------
+// Changes between two runs
+// ---------------------------------------------------------------------------
+static Run Watched (void)
+{
+  Result d;
+  d.name      = "LG";
+  d.device    = "D1";
+  d.monitor   = "GSM";
+  d.width     = 3840; d.height = 2160; d.refresh = 120;
+  d.report    = Parse (GoodAnswer ());
+  d.hasReport = true;
+  d.windows   = Reported (3, 2, 2, 0x3F0);
+  d.gpu       = 0;
+
+  Run run;
+  run.gpus            = { Card ({ Offer (3, 2), Offer (3, 2) }) };
+  run.gpus [0].adapterId = 7;
+  run.gpus [0].hasRegistry = run.gpus [0].registryRead = true;
+  run.displays        = { d };
+  run.hasSettings     = true;
+  run.displayPower    = 1;
+  return run;
+}
+
+static void TestWatch (void)
+{
+  const Run was = Watched ();
+  Run       now = was;
+  CHECK (watch::Changes (was, now).empty ());
+
+  // Of the same flip, only what is shown matters
+  Buffer b = GoodAnswer ();
+  Put <int32_t> (b, 0xA74F + 2 * 0x34, 5);                  // Id of an empty plane
+  Put <int32_t> (b, 0xA74F + 1 * 0x34, 4);                  // Id of a plane
+  Put <int32_t> (b, 0xA74F + 1 * 0x34 + 4 + 2 * 16, 1);     // Third rectangle
+  now.displays [0].report = Parse (b);
+  CHECK (watch::Changes (was, now).empty ());
+
+  // Destination
+  b = GoodAnswer ();
+  Put <int32_t> (b, 0xA74F + 1 * 0x34 + 4 + 1 * 16, 100);
+  now.displays [0].report = Parse (b);
+  std::string s = watch::Changes (was, now);
+  CHECK (Has (s, "LG (D1): planes moved or resized\n") && Has (s, "shown at (100, 190)"));
+
+  // Another plane
+  b = GoodAnswer ();
+  PutPlane (b, 2, 2, 0, 0, 10, 10);
+  now.displays [0].report = Parse (b);
+  s = watch::Changes (was, now);
+  CHECK (Has (s, "LG (D1): 3 in use (was 2)\n") && Has (s, "Plane 2: 10 x 10") && ! Has (s, "moved") && ! Has (s, "offered (was"));
+
+  // MPO is lost, and regained
+  now.displays [0].report = was.displays [0].report;
+  now.displays [0].report.planes  = 1;
+  now.displays [0].report.visible = 1;
+  now.displays [0].report.reasons = 0x80;
+  s = watch::Changes (was, now);
+  CHECK (Has (s, "1 plane offered (was 3), 1 in use (was 2)") && Has (s, "group of outputs"));
+  s = watch::Changes (now, was);
+  CHECK (Has (s, "3 planes offered (was 1), 2 in use (was 1)") && Has (s, "MPO is available"));
+
+  // Without MPO, only the reason matters
+  Run other = now;
+  other.displays [0].report.visible = 4;
+  other.displays [0].report.flip.clear ();
+  CHECK (watch::Changes (now, other).empty ());
+  other.displays [0].report.reasons = 0x200;
+  s = watch::Changes (now, other);
+  CHECK (Has (s, "another reason") && Has (s, "code 0x13") && ! Has (s, "in use (was"));
+
+  // Errors
+  now = was;
+  now.displays [0].hasReport = false;
+  now.displays [0].error     = "Rejected.";
+  s = watch::Changes (was, now);
+  CHECK (Has (s, "LG (D1): the driver does not answer\n  Rejected.\n"));
+  CHECK (watch::Changes (now, now).empty ());
+  other = now;
+  other.displays [0].error = "Else.";
+  CHECK (Has (watch::Changes (now, other), "Else."));
+  s = watch::Changes (now, was);
+  CHECK (Has (s, "the driver answers\n") && Has (s, "MPO is available"));
+
+  // Modes, displays and what Windows reports
+  now = was;
+  now.displays [0].refresh = 144;
+  CHECK (watch::Changes (was, now) == "LG (D1): now at 3840 x 2160 @ 144 Hz\n");
+  now = was;
+  now.displays [0].windows = Reported (1, 0, 0, 0);
+  s = watch::Changes (was, now);
+  CHECK (Has (s, "Windows reports something else") && Has (s, "no MPO") && Has (s, "0 RGB") && Has (s, "turned off in Windows"));
+  now = was;
+  now.displays [0].windows.rgb = 1;
+  CHECK (Has (watch::Changes (was, now), "1 RGB, 2 YUV"));
+  now = was;
+  now.displays.clear ();
+  CHECK (watch::Changes (was, now) == "LG (D1): no longer active\n");
+  s = watch::Changes (now, was);
+  CHECK (Has (s, "LG (D1): active at 3840 x 2160 @ 120 Hz\n") && Has (s, "MPO is available") && Has (s, "Windows reports 3 planes"));
+  now = was;
+  now.displays [0].monitor = "ASR"; // Another display got the name
+  CHECK (Has (watch::Changes (was, now), "active at"));
+
+  // Graphics cards
+  now = was;
+  now.gpus [0] = Card ({ Offer (3, 4), Offer (3, 4) });
+  now.gpus [0].adapterId = 7; now.gpus [0].hasRegistry = now.gpus [0].registryRead = true;
+  CHECK (watch::Changes (was, now) == "Card: 6 planes assigned for MPO (was 4), to 2 displays, 6 offered in total\n");
+  now.gpus [0] = Card ({ Offer (3, 2) });
+  now.gpus [0].adapterId = 7; now.gpus [0].hasRegistry = now.gpus [0].registryRead = true;
+  CHECK (Has (watch::Changes (was, now), "3 planes assigned for MPO (was 4), to 1 display, 3 offered"));
+  now.gpus [0] = Card ({ Offer (1, 0, false), Offer (1, 0, false) });
+  now.gpus [0].adapterId = 7; now.gpus [0].hasRegistry = now.gpus [0].registryRead = true;
+  CHECK (Has (watch::Changes (was, now), "Card: no planes assigned for MPO"));
+  CHECK (Has (watch::Changes (now, was), "Card: 4 planes assigned for MPO, to 2 displays"));
+  now = was;
+  now.gpus [0].complete = false;
+  CHECK (Has (watch::Changes (was, now), "are unknown"));
+  now = was;
+  now.gpus [0].adapterId = 8;
+  s = watch::Changes (was, now);
+  CHECK (Has (s, "Card: the driver was started\n") && Has (s, "4 planes assigned"));
+  now = was;
+  now.gpus [0].registry.control = 3;
+  now.gpus [0].restartPending   = true;
+  CHECK (Has (watch::Changes (was, now), "must be restarted"));
+
+  // Windows
+  now = was;
+  now.displayPower = 0;
+  CHECK (watch::Changes (was, now) == "The displays were turned off to save power\n" && watch::Changes (now, was) == "The displays were turned on\n");
+  other = was;
+  other.displayPower = 2;
+  CHECK (watch::Changes (was, other).empty () && watch::Changes (other, was).empty ());
+  other.displayPower.reset ();
+  CHECK (watch::Changes (was, other).empty ());
+  now = was;
+  now.settings.overlayTestMode = 5;
+  CHECK (Has (watch::Changes (was, now), "applied after a restart") && Has (watch::Changes (was, now), "OverlayTestMode is 5"));
+  now = was;
+  now.error = "Nothing.";
+  CHECK (watch::Changes (was, now) == "Nothing.\n" && watch::Changes (now, now).empty ());
+}
+
+// ---------------------------------------------------------------------------
 // Driver files, using made up ones
 // ---------------------------------------------------------------------------
 static const driver::Expectation kWant = { NV_ESC_MPO_DIAG, NV_MPO_DIAG_SIZE, NV_MPO_DIAG_VER };
@@ -717,6 +864,7 @@ int main (void)
   TestGpu          ();
   TestJson         ();
   TestWindowsMpo   ();
+  TestWatch        ();
   TestDriverFile   ();
   TestRegistry     ();
   TestAdapter      ();

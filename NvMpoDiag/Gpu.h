@@ -14,6 +14,7 @@
 struct Gpu
 {
   std::string name;
+  uint64_t    adapterId  = 0;     // Changes when the driver is restarted
   bool        complete   = true;  // All displays answered
   uint32_t    displays   = 0;     // That answered
   uint32_t    mpoDisplays = 0;
