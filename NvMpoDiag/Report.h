@@ -111,9 +111,10 @@ inline const char* StatusText (int32_t s)
 // ---------------------------------------------------------------------------
 struct Plane
 {
-  uint32_t slot;
-  int32_t  v [13]; // Id, then three rectangles as left/top/right/bottom: source, destination and presumably clip
-  bool     empty;  // Part of the flip, but with nothing to show
+  uint32_t    slot;
+  int32_t     v [13]; // Id, then three rectangles as left/top/right/bottom: source, destination and presumably clip
+  bool        empty;  // Part of the flip, but with nothing to show
+  std::string owner;  // Process that it shows, which only NvMpoMon looks up. Empty if unknown.
 };
 
 struct Report
@@ -238,8 +239,8 @@ inline std::string Summary (const Report& r)
     for (const auto& p : r.flip)
     {
       if (p.empty) continue;
-      Append (s, "    Plane %u: %d x %d shown at (%d, %d) as %d x %d\n", p.slot, p.v [3] - p.v [1], p.v [4] - p.v [2],
-              p.v [5], p.v [6], p.v [7] - p.v [5], p.v [8] - p.v [6]);
+      Append (s, "    Plane %u: %d x %d shown at (%d, %d) as %d x %d%s%s\n", p.slot, p.v [3] - p.v [1], p.v [4] - p.v [2],
+              p.v [5], p.v [6], p.v [7] - p.v [5], p.v [8] - p.v [6], p.owner.empty () ? "" : ", ", p.owner.c_str ());
     }
     return s;
   }

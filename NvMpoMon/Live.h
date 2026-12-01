@@ -38,12 +38,15 @@ namespace live
         else                                    Append (s, " (%.2fx by %.2fx)", sx, sy);
       }
     }
+    if (! p.owner.empty ()) s += ", " + p.owner;
     return s;
   }
 
-  inline Lines View (const Run& run, const std::string& title)
+  // The note is optional
+  inline Lines View (const Run& run, const std::string& title, const std::string& note = "")
   {
     Lines out = { title };
+    if (! note.empty ()) out.push_back (note);
     AddLines (out, SettingsText (run.settings, run.displayPower));
     if (! run.error.empty ()) out.push_back (run.error);
 

@@ -10,10 +10,11 @@ namespace watch
 {
   struct PlaneChanges
   {
+    bool   process  = false; // Another process, or one that only is known now
     bool   shown    = false; // Something else is shown, or elsewhere
     size_t switched = 0;     // Images that are only shown on another plane
 
-    bool Any (void) const { return shown || switched > 0; }
+    bool Any (void) const { return shown || switched > 0 || process; }
   };
 
   // What differs between two flips. What else the driver keeps in them, such as ids, does not matter.
@@ -33,6 +34,7 @@ namespace watch
     {
       out.shown     = (memcmp (&x [i]->v [1], &y [i]->v [1], 8 * sizeof (int32_t)) != 0);
       out.switched += (x [i]->slot != y [i]->slot);
+      out.process  |= (! y [i]->owner.empty () && x [i]->owner != y [i]->owner);
     }
     return out;
   }
@@ -81,6 +83,7 @@ namespace watch
       else if (a.visible != b.visible)       { Append (text, "%u in use (was %u)", b.visible, a.visible);                                  Add (line, text); }
       else if (changes.shown)                  Add (line, "planes moved or resized");
       else if (changes.switched > 0)           Add (line, changes.switched == 1 ? "now on another plane" : "now on other planes");
+      else if (changes.process)                Add (line, "processes identified");
       if (refusal && b.planes <= 1)            Add (line, "another reason");
 
       // Without MPO, the planes are not a part of the summary

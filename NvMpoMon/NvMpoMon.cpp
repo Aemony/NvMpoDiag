@@ -2,26 +2,55 @@
 
 #include "../NvMpoDiag/Query.h"
 #include "Live.h"
+#include "Processes.h"
 #include "Watch.h"
 
 static void PrintUsage (void)
 {
-  printf ("NvMpoMon %s\n\nUsage: NvMpoMon [--watch]\n\n"
+  printf ("NvMpoMon %s\n\nUsage: NvMpoMon [options]\n\n"
           "Shows the planes that are in use now, until Ctrl+C is pressed.\n\n"
-          "  --watch          Print what changes instead\n", NVMPO_VERSION_STRING);
+          "  --watch          Print what changes instead\n"
+          "  --no-names       Do not look up which processes the planes show\n", NVMPO_VERSION_STRING);
 }
 
 static HANDLE g_stop = nullptr;
+static bool   g_names = false; // This process has an event session
+
+// The names of processes, if they are available
+struct Names
+{
+  processes::Session session;
+  std::string        note;           // Why they are not, or empty
+  bool               started = false;
+
+  void Start (void)
+  {
+    const char* why = session.Start ();
+    g_names = started = (why == nullptr);
+    if (why) note = std::string ("Process names are unavailable: ") + why + ".";
+  }
+
+  void Flush (void) { if (started) session.Flush (); }
+
+  void Annotate (Run& run)
+  {
+    if (! started) return;
+    if      (session.HasEnded ())              note = "Process names are unavailable: the event session was stopped.";
+    else if (! processes::IsSingleAdapter ())  note = "Process names are unavailable: displays are connected to several graphics cards.";
+    else                                     { note.clear (); session.Annotate (run); }
+  }
+};
 
 static BOOL WINAPI OnConsoleControl (DWORD type)
 {
-  if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT) return FALSE;
+  // The process ends right after the other events, but the event session of Windows would not
+  if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT) { if (g_names) processes::Session::StopByName (); return FALSE; }
   SetEvent (g_stop);
   return TRUE;
 }
 
 // Prints changes until it is stopped
-static void Watch (const QueryOptions& options, Run run, Session& session)
+static void Watch (const QueryOptions& options, Run run, Session& session, Names& names)
 {
   g_stop = CreateEventW (nullptr, TRUE, FALSE, nullptr);
   if (! g_stop || ! SetConsoleCtrlHandler (OnConsoleControl, TRUE)) { Say (options, "\nWatching is unavailable.\n"); return; }
@@ -33,13 +62,18 @@ static void Watch (const QueryOptions& options, Run run, Session& session)
   // Of the first run, and not a part of those that follow
   const std::string reason = session.ask ? "" : run.error;
 
+  std::string       note   = names.note;
+
   while (WaitForSingleObject (g_stop, 1000) == WAIT_TIMEOUT)
   {
     Run now;
     now.error = reason;
     Collect (quiet, now, session);
+    names.Flush ();
+    names.Annotate (now);
 
-    const std::string changes = watch::Changes (run, now);
+    std::string changes = watch::Changes (run, now);
+    if (names.note != note) { note = names.note; changes += (note.empty () ? "Process names are available again." : note) + "\n"; }
     if (! changes.empty ())
     {
       SYSTEMTIME  t = { };
@@ -55,7 +89,7 @@ static void Watch (const QueryOptions& options, Run run, Session& session)
 
 // Draws the current state over the previous one until it is stopped. Returns false if the console cannot do that,
 //   or if the last state is incomplete.
-static bool Live (const QueryOptions& options, const Run& run, Session& session, PauseOnExit& pause)
+static bool Live (const QueryOptions& options, const Run& run, Session& session, Names& names, PauseOnExit& pause)
 {
   HANDLE hOut = GetStdHandle (STD_OUTPUT_HANDLE);
   DWORD  mode = 0;
@@ -80,13 +114,15 @@ static bool Live (const QueryOptions& options, const Run& run, Session& session,
     Run now;
     now.error = reason;
     ok        = Collect (quiet, now, session);
+    names.Flush ();
+    names.Annotate (now);
 
     SYSTEMTIME  t = { };
     std::string title;
     GetLocalTime (&t);
     Append (title, "[%02u:%02u:%02u] NVIDIA driver %s%s, Ctrl+C stops", t.wHour, t.wMinute, t.wSecond, run.driver.empty () ? "unknown" : run.driver.c_str (),
             session.ask && ! run.verified ? " (not verified, may be wrong)" : "");
-    lines = live::View (now, title);
+    lines = live::View (now, title, names.note);
 
     CONSOLE_SCREEN_BUFFER_INFO info = { };
     if (GetConsoleScreenBufferInfo (hOut, &info))
@@ -109,8 +145,13 @@ int wmain (int argc, wchar_t** argv)
 {
   PauseOnExit pause;
 
-  const bool watch = (argc == 2 && ! wcscmp (argv [1], L"--watch"));
-  if (argc > 1 && ! watch) { PrintUsage (); return 2; }
+  bool watch = false, lookUp = true;
+  for (int i = 1; i < argc; i++)
+  {
+    if      (! wcscmp (argv [i], L"--watch"))    watch  = true;
+    else if (! wcscmp (argv [i], L"--no-names")) lookUp = false;
+    else { PrintUsage (); return 2; }
+  }
 
   setvbuf (stdout, nullptr, _IONBF, 0);
   SetConsoleOutputCP (CP_UTF8);
@@ -121,11 +162,14 @@ int wmain (int argc, wchar_t** argv)
   run.version = NVMPO_VERSION_STRING;
   Start (o, run, session, "NvMpoMon");
 
-  if (! watch) return Live (o, run, session, pause) ? 0 : 1;
+  Names names;
+  if (lookUp && session.ask) names.Start ();
+  if (! watch) return Live (o, run, session, names, pause) ? 0 : 1;
 
   const bool ok = Collect (o, run, session);
   if (! run.error.empty ()) Say (o, (run.displays.empty () ? "" : "\n") + run.error + "\n");
-  Watch (o, run, session);
+  if (! names.note.empty ()) Say (o, "\n" + names.note + "\n");
+  Watch (o, run, session, names);
   pause.enabled = false;
   return ok ? 0 : 1;
 }

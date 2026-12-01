@@ -72,10 +72,10 @@ and stops when Ctrl+C is pressed:
 [16:15:21] NVIDIA driver 621.35, Ctrl+C stops
 
 PGO27QFS (\\.\DISPLAY1), 2560 x 1440 @ 144 Hz: 1 of 3 planes in use
-    Plane 0: 2560 x 1440 at (0, 0)
+    Plane 0: 2560 x 1440 at (0, 0), dwm.exe (2040)
 
 LG TV SSCR2 (\\.\DISPLAY2), 3840 x 2160 @ 144 Hz: 1 of 3 planes in use
-    Plane 1: 1920 x 1080 at (0, 0), scaled to 3840 x 2160 (2.00x)
+    Plane 1: 1920 x 1080 at (0, 0), scaled to 3840 x 2160 (2.00x), Game.exe (4711)
 
 NVIDIA GeForce RTX 4090: 4 planes assigned for MPO to 2 displays, 2 in use
 ```
@@ -84,6 +84,13 @@ NVIDIA GeForce RTX 4090: 4 planes assigned for MPO to 2 displays, 2 in use
 the planes that are assigned to displays, refusals, modes, and what Windows reports, whenever one of them changes.
 It checks every second. In both cases, short changes between two checks are missed. If the driver is restarted,
 its file is checked again before it is asked.
+
+The processes come from events of Windows (ETW), as the driver does not report them. dwm.exe is the Desktop
+Window Manager, which shows the desktop and everything that has no plane of its own. A process is only named
+once it shows a new frame, and if Windows and the driver agree on where its plane is. There are no names
+if displays are connected to several graphics cards. `--no-names` does not use the events.
+Only one instance can use them at a time. If NvMpoMon is terminated, its event session continues until it is
+started again, the computer is restarted, or `logman stop NvMpoMon -ets` is used.
 
 Both modes ask the driver in the same way as NvMpoDiag, so the limitations below apply here as well.
 

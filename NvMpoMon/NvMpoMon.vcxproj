@@ -44,6 +44,7 @@
   <ItemGroup>
     <ClCompile Include="NvMpoMon.cpp" />
     <ClInclude Include="Live.h" />
+    <ClInclude Include="Processes.h" />
     <ClInclude Include="Watch.h" />
     <ResourceCompile Include="NvMpoMon.rc" />
   </ItemGroup>

@@ -8,6 +8,7 @@
 #include "../NvMpoDiag/Report.h"
 #include "../NvMpoDiag/ReportFile.h"
 #include "../NvMpoMon/Live.h"
+#include "../NvMpoMon/Processes.h"
 #include "../NvMpoMon/Watch.h"
 #include "../NvMpoDiag/WindowsMpo.h"
 
@@ -525,6 +526,74 @@ static void TestLive (void)
   CHECK (live::Frame ({ "a", "b", "c" }, 5, 2) == "\x1b[H\x1b[Ka\r\n\x1b[K... 2");
   CHECK (live::Frame ({ "a", "b" }, 5, 1) == "\x1b[H\x1b[K... 2");
   CHECK (live::Frame ({ "a" }, 0, 0) == "\x1b[H");
+}
+
+static void TestProcesses (void)
+{
+  typedef processes::Rect Rect;
+  const Rect     a = { 0, 0, 3840, 2160 }, b = { 141, 1180, 1344, 1946 };
+  const uint64_t sec = 10000000;
+
+  processes::Tracker t;
+  CHECK (t.Owner (1, 0, a).empty ());
+
+  // Planes of DWM
+  t.OnProcessFlip (1, 0, "dwm.exe (1)", sec);
+  CHECK (t.Owner (1, 0, a).empty ());                 // Not known to be shown there
+  t.OnShown (1, 0, a, sec + 1);
+  CHECK (t.Owner (1, 0, a) == "dwm.exe (1)");
+  CHECK (t.Owner (0, 0, a).empty () && t.Owner (1, 1, a).empty () && t.Owner (1, 0, b).empty ());
+
+  // Surfaces, which may only be presented to later on
+  t.OnSurfaceFlip (1, 1, 77, 2 * sec);
+  t.OnShown       (1, 1, b, 2 * sec);
+  CHECK (t.Owner (1, 1, b).empty ());
+  t.OnPresent (77, "game.exe (2)");
+  t.OnPresent (78, "other.exe (3)");
+  CHECK (t.Owner (1, 1, b) == "game.exe (2)" && t.Owner (1, 0, a) == "dwm.exe (1)");
+
+  // Not presented for long, and shown by something else
+  t.OnShown (1, 1, b, 3 * sec);
+  CHECK (t.Owner (1, 1, b) == "game.exe (2)");
+  t.OnShown (1, 1, b, 3 * sec + 1);
+  CHECK (t.Owner (1, 1, b).empty ());
+
+  // Back to DWM, then to another surface
+  t.OnProcessFlip (1, 1, "dwm.exe (1)", 4 * sec);
+  t.OnShown       (1, 1, b, 4 * sec);
+  CHECK (t.Owner (1, 1, b) == "dwm.exe (1)");
+  t.OnSurfaceFlip (1, 1, 78, 5 * sec);
+  t.OnShown       (1, 1, b, 5 * sec);
+  CHECK (t.Owner (1, 1, b) == "other.exe (3)");
+  t.OnDisabled    (1, 1);
+  CHECK (t.Owner (1, 1, b).empty ());
+
+  // Too many surfaces are forgotten, and come back
+  t.OnSurfaceFlip (1, 1, 78, 6 * sec);
+  t.OnShown       (1, 1, b, 6 * sec);
+  for (uint64_t i = 0; i < 5000; i++) t.OnPresent (1000 + i, "x");
+  CHECK (t.Owner (1, 1, b).empty ());
+  t.OnPresent (78, "other.exe (3)");
+  CHECK (t.Owner (1, 1, b) == "other.exe (3)");
+
+  // In the views
+  const Run was = Watched ();
+  Run       now = was;
+  now.displays [0].source = 4;
+  auto& flip = now.displays [0].report.flip;
+  t.OnProcessFlip (4, 0, "dwm.exe (1)", sec);
+  t.OnShown       (4, 0, { flip [0].v [5], flip [0].v [6], flip [0].v [7], flip [0].v [8] }, sec);
+  processes::Annotate (now, t);
+  CHECK (flip [0].owner == "dwm.exe (1)" && flip [1].owner.empty ());
+  CHECK (Has (live::PlaneText (flip [0]), "), dwm.exe (1)") && ! Has (live::PlaneText (flip [1]), "), "));
+  CHECK (Has (Summary (now.displays [0].report), ", dwm.exe (1)\n"));
+
+  CHECK (Has (watch::Changes (was, now), ": processes identified\n"));
+  CHECK (watch::Changes (now, now).empty () && watch::Changes (now, was).empty ()); // Only no longer known
+  flip [0].empty = true;
+  processes::Annotate (now, t);
+  CHECK (flip [0].owner.empty ());
+  CHECK (live::View (now, "T", "Note") [1] == "Note");
 }
 
 static void TestWatch (void)
@@ -1076,6 +1145,7 @@ int main (void)
   TestWindowsMpo   ();
   TestWatch        ();
   TestLive         ();
+  TestProcesses    ();
   TestMonitor      ();
   TestReportFile   ();
   TestBackup       ();
